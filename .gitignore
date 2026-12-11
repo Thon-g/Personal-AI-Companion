@@ -1,0 +1,25 @@
+# File cấu hình
+.env
+.env.*
+!.env.example
+docs_for_agent/
+
+# Node.js / Frontend
+node_modules/
+dist/
+build/
+.vite/
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Logs, file hệ thống & IDE
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
