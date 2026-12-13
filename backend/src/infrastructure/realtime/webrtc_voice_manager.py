@@ -99,11 +99,14 @@ class VoiceSession:
         self._turn_task: asyncio.Task[None] | None = None
         self._partial_stt_task: asyncio.Task[None] | None = None
         self._mic_tasks: list[asyncio.Task[None]] = []
+        self._transcribing = False
         self._closed = False
 
     def _is_assistant_active(self) -> bool:
+        if self.tts_track.is_speaking():
+            return True
         turn_busy = self._turn_task is not None and not self._turn_task.done()
-        return turn_busy or self.tts_track.is_speaking()
+        return turn_busy and not self._transcribing
 
     def _emit_event(self, event: VoiceEvent) -> None:
         dc = self._data_channel
@@ -385,42 +388,46 @@ class VoiceSession:
 
         try:
             if audio_pcm_f32 is not None:
-                self._emit_vad_state("transcribing", gen_id)
-                user_text = ""
-                detected_language: str | None = None
-                if self._stt_streaming:
-                    async for partial in self._stt_service.transcribe_stream(
-                        audio_pcm_f32,
-                        sample_rate=SpeechUtteranceBuffer.SAMPLE_RATE,
-                        language=self._config.language,
-                    ):
+                self._transcribing = True
+                try:
+                    self._emit_vad_state("transcribing", gen_id)
+                    user_text = ""
+                    detected_language: str | None = None
+                    if self._stt_streaming:
+                        async for partial in self._stt_service.transcribe_stream(
+                            audio_pcm_f32,
+                            sample_rate=SpeechUtteranceBuffer.SAMPLE_RATE,
+                            language=self._config.language,
+                        ):
+                            if gen_id != self._generation_id or self._closed:
+                                return
+                            clean_partial = partial.text.strip()
+                            if clean_partial:
+                                user_text = clean_partial
+                                detected_language = partial.language
+                                if not partial.is_final:
+                                    self._emit_event(
+                                        VoiceEvent(
+                                            event="partial_transcript",
+                                            generation_id=gen_id,
+                                            data={
+                                                "text": clean_partial,
+                                                "language": detected_language,
+                                            },
+                                        )
+                                    )
+                    else:
+                        asr = await self._stt_service.transcribe(
+                            audio_pcm_f32,
+                            sample_rate=SpeechUtteranceBuffer.SAMPLE_RATE,
+                            language=self._config.language,
+                        )
                         if gen_id != self._generation_id or self._closed:
                             return
-                        clean_partial = partial.text.strip()
-                        if clean_partial:
-                            user_text = clean_partial
-                            detected_language = partial.language
-                            if not partial.is_final:
-                                self._emit_event(
-                                    VoiceEvent(
-                                        event="partial_transcript",
-                                        generation_id=gen_id,
-                                        data={
-                                            "text": clean_partial,
-                                            "language": detected_language,
-                                        },
-                                    )
-                                )
-                else:
-                    asr = await self._stt_service.transcribe(
-                        audio_pcm_f32,
-                        sample_rate=SpeechUtteranceBuffer.SAMPLE_RATE,
-                        language=self._config.language,
-                    )
-                    if gen_id != self._generation_id or self._closed:
-                        return
-                    user_text = asr.text.strip()
-                    detected_language = asr.language
+                        user_text = asr.text.strip()
+                        detected_language = asr.language
+                finally:
+                    self._transcribing = False
 
                 if not user_text:
                     self._emit_vad_state("idle", gen_id)
@@ -569,6 +576,7 @@ class VoiceSession:
                     )
                 )
         finally:
+            self._transcribing = False
             if tts_task is not None and not tts_task.done():
                 tts_task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
@@ -602,7 +610,7 @@ class VoiceSession:
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            logger.debug("Interim partial STT skipped [%s]: %s", self.session_id, exc)
+            logger.warning("Interim partial STT skipped [%s]: %s", self.session_id, exc)
 
     def _schedule_partial_stt(self, audio_f32: Any) -> None:
         if not self._stt_streaming or self._closed:

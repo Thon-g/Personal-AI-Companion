@@ -324,6 +324,79 @@ class TestSpeechAdaptersAndVAD(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(streamed[-1].text, "Chào bạn")
         self.assertEqual(streamed[-1].language, "Vietnamese")
 
+    async def test_qwen3_asr_warmup_and_serialized_cancel(self):
+        import threading
+        import time
+        import torch
+
+        class FakeBatch(dict):
+            def to(self, device):
+                return self
+
+        class FakeTokenizer:
+            def decode(self, token_ids, **_kwargs):
+                mapping = {10: "Xin chào"}
+                return "".join(mapping.get(int(t), "") for t in token_ids)
+
+        class FakeProcessor:
+            tokenizer = FakeTokenizer()
+
+            def apply_transcription_request(self, audio, language=None):
+                return FakeBatch(
+                    input_ids=torch.tensor([[1, 2]]),
+                    input_features=torch.zeros((1, 4, 8), dtype=torch.float32),
+                )
+
+            def decode(self, tokens, return_format="parsed"):
+                return {"language": "vi", "transcription": "Xin chào"}
+
+        class ExclusiveModel:
+            device = torch.device("cpu")
+            dtype = torch.float32
+
+            def __init__(self):
+                self._active = 0
+                self._guard = threading.Lock()
+                self.overlap_detected = False
+                self.call_count = 0
+
+            def generate(self, **kwargs):
+                with self._guard:
+                    self._active += 1
+                    self.call_count += 1
+                    if self._active > 1:
+                        self.overlap_detected = True
+                try:
+                    time.sleep(0.08)
+                    streamer = kwargs.get("streamer")
+                    if streamer is not None:
+                        streamer.put(torch.tensor([[1, 2]]))
+                        streamer.put(torch.tensor([10]))
+                        streamer.end()
+                    return torch.tensor([[1, 2, 10]])
+                finally:
+                    with self._guard:
+                        self._active -= 1
+
+        model = ExclusiveModel()
+        svc = Qwen3ASRService(model=model, processor=FakeProcessor(), default_language="vi")
+        await svc.warmup()
+        self.assertEqual(model.call_count, 1)
+
+        tone = (np.sin(np.linspace(0, 20, 3200)) * 0.25).astype(np.float32)
+        partial_task = asyncio.create_task(svc.transcribe(tone.tobytes(), sample_rate=16000))
+        await asyncio.sleep(0.02)
+        partial_task.cancel()
+
+        streamed = [
+            item async for item in svc.transcribe_stream(tone.tobytes(), sample_rate=16000)
+        ]
+        await asyncio.gather(partial_task, return_exceptions=True)
+
+        self.assertFalse(model.overlap_detected)
+        self.assertTrue(streamed)
+        self.assertEqual(streamed[-1].text, "Xin chào")
+
     async def test_vieneu_tts_service_cloning_and_streaming(self):
         class FakeEngine:
             sample_rate = 48000
@@ -803,6 +876,88 @@ class TestWebRTCVoiceRoutesAndSession(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pushed_peaks, [1000] * 6 + [2000] * 6)
                 self.assertFalse(session.tts_track.is_buffering)
                 self.assertEqual(session.tts_track.mid_utterance_underruns, 0)
+                await pc.close()
+        finally:
+            await mgr.close_all()
+
+    async def test_voice_session_does_not_barge_in_during_stt_transcribing(self):
+        class SlowSTT(BaseSTTService):
+            def __init__(self):
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def transcribe(self, pcm_f32_bytes: bytes, sample_rate: int = 16000, language=None):
+                return TranscriptionResult(text="Xin chào", language="vi", is_final=True)
+
+            async def transcribe_stream(self, pcm_f32_bytes: bytes, sample_rate: int = 16000, language=None):
+                self.started.set()
+                await self.release.wait()
+                yield TranscriptionResult(text="Xin chào Sora", language="vi", is_final=True)
+
+        slow_stt = SlowSTT()
+        mgr = WebRTCVoiceManager(
+            agent_factory=lambda _provider: self.agent,
+            stt_service=slow_stt,
+            tts_service=self.tts,
+            vad_factory=lambda: FakeThresholdVAD(),
+            voice_catalog=self.catalog,
+            stun_url="",
+        )
+        pc = RTCPeerConnection()
+        dc = pc.createDataChannel("events")
+        pc.addTransceiver("audio", direction="sendrecv")
+        open_event = asyncio.Event()
+        transcript_event = asyncio.Event()
+        received_transcripts: list[str] = []
+
+        @dc.on("open")
+        def on_open():
+            open_event.set()
+
+        @dc.on("message")
+        def on_message(raw):
+            parsed = json.loads(raw)
+            if parsed.get("event") == "transcript":
+                received_transcripts.append(parsed["data"]["text"])
+                transcript_event.set()
+
+        app.dependency_overrides[get_voice_manager] = lambda: mgr
+        transport = httpx.ASGITransport(app=app)
+        try:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                offer = await pc.createOffer()
+                await pc.setLocalDescription(offer)
+                resp = await client.post(
+                    "/api/voice/offer",
+                    json={"sdp": pc.localDescription.sdp, "type": pc.localDescription.type},
+                )
+                answer = resp.json()
+                session = mgr.get_session(answer["session_id"])
+                self.assertIsNotNone(session)
+                await pc.setRemoteDescription(
+                    RTCSessionDescription(sdp=answer["sdp"], type=answer["type"])
+                )
+                await asyncio.wait_for(open_event.wait(), timeout=5.0)
+
+                pcm = (np.sin(np.linspace(0, 20, 6400)) * 0.25).astype(np.float32).tobytes()
+                session._start_turn(audio_pcm_f32=pcm)
+                await asyncio.wait_for(slow_stt.started.wait(), timeout=3.0)
+
+                # While STT is decoding, noise should NOT trigger barge-in cancellation
+                self.assertFalse(session._is_assistant_active())
+                speech_noise = np.full(512 * 4, 0.25, dtype=np.float32)
+                step = session._step_utterance_buffer(
+                    speech_noise,
+                    session._is_assistant_active(),
+                    True,
+                )
+                self.assertFalse(step.barge_in_triggered)
+
+                slow_stt.release.set()
+                await asyncio.wait_for(transcript_event.wait(), timeout=3.0)
+                self.assertEqual(received_transcripts, ["Xin chào Sora"])
                 await pc.close()
         finally:
             await mgr.close_all()
