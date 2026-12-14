@@ -19,9 +19,11 @@ import { WebRTCVoiceClient } from "./voice/webrtcVoiceClient";
 import type {
   AgentConfigResponse,
   AgentToolsResponse,
+  ChatSessionSummary,
   EmotionUpdateData,
   ExpressionControlMode,
   ExpressionStateSnapshot,
+  StoredChatMessage,
   UIDisplaySettings,
   UIMessage,
   VoiceConnectionState,
@@ -59,6 +61,58 @@ function pickDefaultModel(models: string[]): string {
 }
 
 const UI_SETTINGS_STORAGE_KEY = "sora_desktop_ui_settings_v1";
+const ACTIVE_SESSION_STORAGE_KEY = "sora_desktop_active_session_v1";
+const HISTORY_PAGE_SIZE = 30;
+
+function loadStoredActiveSessionId(): string {
+  if (typeof window === "undefined") return "default";
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : "default";
+  } catch {
+    return "default";
+  }
+}
+
+function saveStoredActiveSessionId(sessionId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function inferRelationshipTier(affectionPoints: number): string {
+  if (affectionPoints <= 25) return "cold";
+  if (affectionPoints <= 50) return "neutral";
+  if (affectionPoints <= 75) return "warm";
+  return "close";
+}
+
+function mapStoredToUiMessage(msg: StoredChatMessage): UIMessage {
+  const meta = msg.metadata;
+  const rawCalls = meta?.tool_calls ?? [];
+  const toolsUsed =
+    rawCalls.length > 0
+      ? rawCalls
+          .filter((tc) => typeof tc?.name === "string" && tc.name.trim())
+          .map((tc) => ({
+            name: String(tc.name),
+            args: (tc.args ?? {}) as Record<string, unknown>,
+          }))
+      : (meta?.tools_used ?? []).map((name) => ({ name, args: {} }));
+
+  return {
+    id: `stored-${msg.id}`,
+    role: msg.sender_type === "user" ? "user" : "assistant",
+    content: msg.content,
+    toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+    toolResults: meta?.tool_results?.length ? meta.tool_results : undefined,
+    source: meta?.source,
+    createdAt: msg.created_at,
+  };
+}
 
 const DEFAULT_UI_SETTINGS: UIDisplaySettings = {
   hudMode: "full",
@@ -112,7 +166,13 @@ export function App() {
   const [toolsOverview, setToolsOverview] = useState<AgentToolsResponse | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatusResponse | null>(null);
   const [selectedProvider, setSelectedProvider] = useState("gemini");
-  const [threadId, setThreadId] = useState("default");
+  const [threadId, setThreadId] = useState<string>(() => loadStoredActiveSessionId());
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [historyTotalCount, setHistoryTotalCount] = useState(0);
   const [affectionOverride, setAffectionOverride] = useState("");
 
   const [messages, setMessages] = useState<UIMessage[]>([]);
@@ -152,6 +212,8 @@ export function App() {
   const ttsActiveTurnRef = useRef(false);
   const customBlobUrlRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const initialHydratedRef = useRef(false);
+  const refreshSessionsRef = useRef<() => Promise<void>>(async () => {});
 
   const buildVoiceConfig = useCallback(() => {
     const parsedAffection =
@@ -164,6 +226,92 @@ export function App() {
       bargeInEnabled,
     };
   }, [affectionOverride, bargeInEnabled, selectedProvider, threadId, ttsEnabled]);
+
+  const hydrateSessionHistory = useCallback(
+    async (sessionId: string, knownSummary?: ChatSessionSummary) => {
+      setHistoryLoading(true);
+      setChatError(null);
+      try {
+        const paginated = await backendClient.getChatSessionMessages(
+          sessionId,
+          1,
+          HISTORY_PAGE_SIZE
+        );
+        const uiMsgs = paginated.messages.map(mapStoredToUiMessage);
+        setMessages(uiMsgs);
+        setHistoryPage(paginated.page);
+        setHasMoreHistory(paginated.has_more);
+        setHistoryTotalCount(paginated.total_count);
+
+        const lastAssistant = [...paginated.messages]
+          .reverse()
+          .find((m) => m.sender_type === "assistant");
+        if (lastAssistant) {
+          const meta = lastAssistant.metadata;
+          setEmotionState({
+            emotion: meta.user_emotion || "neutral",
+            user_emotion: meta.user_emotion || "neutral",
+            assistant_mood: meta.assistant_mood || "neutral",
+            emotion_intensity: meta.emotion_intensity ?? 0.5,
+            affection_delta: meta.affection_delta ?? 0,
+            affection_points:
+              meta.affection_points ??
+              knownSummary?.affection_points ??
+              INITIAL_EMOTION.affection_points,
+            relationship_tier:
+              meta.relationship_tier ||
+              inferRelationshipTier(
+                meta.affection_points ?? INITIAL_EMOTION.affection_points
+              ),
+            response_style: "neutral_polite",
+          });
+          sceneManagerRef.current?.expressions.applyAssistantState({
+            assistantMood: meta.assistant_mood || "neutral",
+            userEmotion: meta.user_emotion || "neutral",
+            emotionIntensity: meta.emotion_intensity ?? 0.5,
+            relationshipTier: meta.relationship_tier || "neutral",
+          });
+        } else {
+          const pts = knownSummary?.affection_points ?? INITIAL_EMOTION.affection_points;
+          const mood = knownSummary?.last_mood || "neutral";
+          const tier = inferRelationshipTier(pts);
+          setEmotionState({
+            ...INITIAL_EMOTION,
+            assistant_mood: mood,
+            affection_points: pts,
+            relationship_tier: tier,
+          });
+          sceneManagerRef.current?.expressions.applyAssistantState({
+            assistantMood: mood,
+            emotionIntensity: 0.5,
+            relationshipTier: tier,
+          });
+        }
+      } catch (err) {
+        setMessages([]);
+        setHistoryPage(1);
+        setHasMoreHistory(false);
+        setHistoryTotalCount(0);
+        setChatError(
+          err instanceof Error ? err.message : "Không thể tải lịch sử phiên"
+        );
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    []
+  );
+
+  const refreshSessionsList = useCallback(async () => {
+    try {
+      const list = await backendClient.listChatSessions();
+      setSessions(list);
+    } catch {
+      // Ignore transient refresh error
+    }
+  }, []);
+
+  refreshSessionsRef.current = refreshSessionsList;
 
   const refreshSystem = useCallback(async () => {
     const healthy = await backendClient.checkHealth();
@@ -183,10 +331,35 @@ export function App() {
       if (cfg.default_idle && sceneManagerRef.current) {
         sceneManagerRef.current.animations.setIdleAnimation(cfg.default_idle);
       }
+
+      setSessionsLoading(true);
+      try {
+        let sessionList = await backendClient.listChatSessions();
+        if (sessionList.length === 0) {
+          const created = await backendClient.createChatSession();
+          sessionList = [created];
+        }
+        setSessions(sessionList);
+
+        if (!initialHydratedRef.current) {
+          initialHydratedRef.current = true;
+          const preferredId = loadStoredActiveSessionId();
+          const matched =
+            sessionList.find((s) => s.session_id === preferredId) ??
+            sessionList[0];
+          if (matched) {
+            setThreadId(matched.session_id);
+            saveStoredActiveSessionId(matched.session_id);
+            await hydrateSessionHistory(matched.session_id, matched);
+          }
+        }
+      } finally {
+        setSessionsLoading(false);
+      }
     } catch {
       // Keep current cached system state if one endpoint fails temporarily
     }
-  }, []);
+  }, [hydrateSessionHistory]);
 
   useEffect(() => {
     void refreshSystem();
@@ -290,6 +463,7 @@ export function App() {
           id: `voice-user-${genId}-${Date.now()}`,
           role: "user",
           content: text,
+          source: "voice",
         };
         const assistantMsgId = `voice-assistant-${genId}-${Date.now() + 1}`;
         const assistantPlaceholder: UIMessage = {
@@ -299,6 +473,7 @@ export function App() {
           toolsUsed: [],
           toolResults: [],
           streaming: true,
+          source: "voice",
         };
         voiceTurnMsgMapRef.current.set(genId, assistantMsgId);
         pendingVoiceMsgRef.current = null;
@@ -413,6 +588,7 @@ export function App() {
           )
         );
         setIsStreaming(false);
+        void refreshSessionsRef.current();
         if (
           !ttsActiveTurnRef.current &&
           !(done as { tts_pending?: boolean }).tts_pending &&
@@ -642,6 +818,7 @@ export function App() {
               if (!sceneManagerRef.current?.animations.isPlayingExpressiveAnimation()) {
                 sceneManagerRef.current?.expressions.scheduleAutoReset(2200);
               }
+              void refreshSessionsRef.current();
             },
             onError: (msg) => {
               setChatError(msg);
@@ -727,22 +904,119 @@ export function App() {
     setIsStreaming(false);
   }, []);
 
-  const handleResetThread = useCallback(async () => {
+  const handleSelectSession = useCallback(
+    async (sessionId: string) => {
+      if (isStreaming) return;
+      abortControllerRef.current?.abort();
+      voiceClientRef.current?.stopAudio();
+      setThreadId(sessionId);
+      saveStoredActiveSessionId(sessionId);
+      const summary = sessions.find((s) => s.session_id === sessionId);
+      await hydrateSessionHistory(sessionId, summary);
+    },
+    [hydrateSessionHistory, isStreaming, sessions]
+  );
+
+  const handleCreateSession = useCallback(async () => {
+    if (isStreaming) return;
     setChatError(null);
     try {
       voiceClientRef.current?.stopAudio();
-      await backendClient.resetThread(threadId);
+      const created = await backendClient.createChatSession();
+      setSessions((prev) => [
+        created,
+        ...prev.filter((s) => s.session_id !== created.session_id),
+      ]);
+      setThreadId(created.session_id);
+      saveStoredActiveSessionId(created.session_id);
       setMessages([]);
+      setHistoryPage(1);
+      setHasMoreHistory(false);
+      setHistoryTotalCount(0);
       setEmotionState(INITIAL_EMOTION);
-      sceneManagerRef.current?.expressions.applyAssistantState({
-        assistantMood: "neutral",
-        emotionIntensity: 0.5,
-        relationshipTier: "neutral",
-      });
+      sceneManagerRef.current?.expressions.resetToNeutral();
+      void sceneManagerRef.current?.animations.returnToIdle(0.35);
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : "Reset thread thất bại");
+      setChatError(
+        err instanceof Error ? err.message : "Tạo phiên trò chuyện mới thất bại"
+      );
     }
-  }, [threadId]);
+  }, [isStreaming]);
+
+  const handleRenameSession = useCallback(
+    async (sessionId: string, title: string) => {
+      setChatError(null);
+      try {
+        const updated = await backendClient.updateChatSession(sessionId, { title });
+        setSessions((prev) =>
+          prev.map((s) => (s.session_id === sessionId ? updated : s))
+        );
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : "Đổi tên phiên thất bại");
+      }
+    },
+    []
+  );
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      setChatError(null);
+      try {
+        if (sessionId === threadId) {
+          voiceClientRef.current?.stopAudio();
+        }
+        await backendClient.deleteChatSession(sessionId);
+        const remaining = sessions.filter((s) => s.session_id !== sessionId);
+        if (remaining.length > 0) {
+          setSessions(remaining);
+          if (sessionId === threadId) {
+            const next = remaining[0];
+            setThreadId(next.session_id);
+            saveStoredActiveSessionId(next.session_id);
+            await hydrateSessionHistory(next.session_id, next);
+          }
+        } else {
+          const fresh = await backendClient.createChatSession();
+          setSessions([fresh]);
+          setThreadId(fresh.session_id);
+          saveStoredActiveSessionId(fresh.session_id);
+          setMessages([]);
+          setHistoryPage(1);
+          setHasMoreHistory(false);
+          setHistoryTotalCount(0);
+          setEmotionState(INITIAL_EMOTION);
+          sceneManagerRef.current?.expressions.resetToNeutral();
+        }
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : "Xóa phiên thất bại");
+      }
+    },
+    [hydrateSessionHistory, sessions, threadId]
+  );
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (historyLoading || !hasMoreHistory) return;
+    const nextPage = historyPage + 1;
+    setHistoryLoading(true);
+    try {
+      const paginated = await backendClient.getChatSessionMessages(
+        threadId,
+        nextPage,
+        HISTORY_PAGE_SIZE
+      );
+      const olderUi = paginated.messages.map(mapStoredToUiMessage);
+      setMessages((prev) => [...olderUi, ...prev]);
+      setHistoryPage(paginated.page);
+      setHasMoreHistory(paginated.has_more);
+      setHistoryTotalCount(paginated.total_count);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : "Không thể tải thêm tin nhắn cũ"
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [hasMoreHistory, historyLoading, historyPage, threadId]);
 
   const handleChangeBackendUrl = useCallback(
     (url: string) => {
@@ -752,6 +1026,7 @@ export function App() {
       if (voiceClientRef.current && voiceConnState !== "disconnected") {
         void voiceClientRef.current.disconnect();
       }
+      initialHydratedRef.current = false;
       void refreshSystem();
     },
     [refreshSystem, voiceConnState]
@@ -888,9 +1163,17 @@ export function App() {
               {rightTab === "chat" && (
                 <ChatPanel
                   messages={messages}
-                  threadId={threadId}
-                  onChangeThreadId={setThreadId}
-                  onResetThread={() => void handleResetThread()}
+                  sessions={sessions}
+                  activeSessionId={threadId}
+                  sessionsLoading={sessionsLoading}
+                  historyLoading={historyLoading}
+                  hasMoreHistory={hasMoreHistory}
+                  historyTotalCount={historyTotalCount}
+                  onSelectSession={(sid) => void handleSelectSession(sid)}
+                  onCreateSession={() => void handleCreateSession()}
+                  onRenameSession={handleRenameSession}
+                  onDeleteSession={handleDeleteSession}
+                  onLoadOlderMessages={() => void handleLoadOlderMessages()}
                   onSendMessage={(text) => void handleSendMessage(text)}
                   onStopStreaming={handleStopSpeakingOrStreaming}
                   isStreaming={isStreaming}

@@ -6,6 +6,7 @@ from src.config.settings import settings
 from src.di.container import container
 from src.presentation.routes.agent import router as agent_router
 from src.presentation.routes.chat import router as chat_router
+from src.presentation.routes.chat_sessions import router as chat_sessions_router
 from src.presentation.routes.knowledge import router as knowledge_router
 from src.presentation.routes.voice import router as voice_router
 
@@ -40,6 +41,7 @@ class ApplicationFactory:
         )
 
         app.include_router(chat_router)
+        app.include_router(chat_sessions_router)
         app.include_router(agent_router)
         app.include_router(knowledge_router)
         app.include_router(voice_router)
