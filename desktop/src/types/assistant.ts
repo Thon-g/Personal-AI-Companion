@@ -105,6 +105,57 @@ export interface UIMessage {
   toolsUsed?: ToolCallItem[];
   toolResults?: ToolResultData[];
   streaming?: boolean;
+  source?: "text" | "voice";
+  createdAt?: string;
+}
+
+export type ChatSessionStatus = "active" | "archived" | "closed";
+export type ChatMessageSender = "user" | "assistant" | "system";
+
+export interface ChatSessionSummary {
+  session_id: string;
+  profile_id: string;
+  title: string;
+  status: ChatSessionStatus;
+  last_mood: string;
+  affection_points: number;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessageMetadata {
+  assistant_mood: string;
+  user_emotion: string;
+  emotion_intensity: number;
+  affection_delta: number;
+  affection_points: number;
+  relationship_tier: string;
+  animation: string;
+  tools_used: string[];
+  tool_calls: Array<{ name?: string; args?: Record<string, unknown> }>;
+  tool_results: ToolResultData[];
+  source: "text" | "voice";
+  provider?: string;
+  model?: string;
+}
+
+export interface StoredChatMessage {
+  id: number | string;
+  session_id: string;
+  sender_type: ChatMessageSender;
+  content: string;
+  metadata: ChatMessageMetadata;
+  created_at: string;
+}
+
+export interface PaginatedChatMessages {
+  session_id: string;
+  messages: StoredChatMessage[];
+  page: number;
+  limit: number;
+  total_count: number;
+  has_more: boolean;
 }
 
 export type ExpressionControlMode = "auto" | "manual";

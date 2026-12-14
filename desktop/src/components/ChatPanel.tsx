@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { SessionListDrawer } from "./SessionListDrawer";
 import type {
+  ChatSessionSummary,
   ProviderOption,
   UIMessage,
   VoiceConnectionState,
@@ -8,9 +10,17 @@ import type {
 
 interface ChatPanelProps {
   messages: UIMessage[];
-  threadId: string;
-  onChangeThreadId: (threadId: string) => void;
-  onResetThread: () => void;
+  sessions: ChatSessionSummary[];
+  activeSessionId: string;
+  sessionsLoading: boolean;
+  historyLoading: boolean;
+  hasMoreHistory: boolean;
+  historyTotalCount: number;
+  onSelectSession: (sessionId: string) => void;
+  onCreateSession: () => void;
+  onRenameSession: (sessionId: string, title: string) => Promise<void>;
+  onDeleteSession: (sessionId: string) => Promise<void>;
+  onLoadOlderMessages: () => void;
   onSendMessage: (content: string) => void;
   onStopStreaming: () => void;
   isStreaming: boolean;
@@ -42,9 +52,17 @@ const VAD_LABELS: Record<VoiceVadStatus, string> = {
 
 export function ChatPanel({
   messages,
-  threadId,
-  onChangeThreadId,
-  onResetThread,
+  sessions,
+  activeSessionId,
+  sessionsLoading,
+  historyLoading,
+  hasMoreHistory,
+  historyTotalCount,
+  onSelectSession,
+  onCreateSession,
+  onRenameSession,
+  onDeleteSession,
+  onLoadOlderMessages,
   onSendMessage,
   onStopStreaming,
   isStreaming,
@@ -66,16 +84,20 @@ export function ChatPanel({
   onToggleBargeIn,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
-  const [threadDraft, setThreadDraft] = useState(threadId);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastTailKeyRef = useRef("");
 
   useEffect(() => {
-    setThreadDraft(threadId);
-  }, [threadId]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const last = messages[messages.length - 1];
+    const nextKey = last ? `${last.id}:${last.content.length}` : "";
+    if (nextKey && nextKey !== lastTailKeyRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+    lastTailKeyRef.current = nextKey;
   }, [messages]);
+
+  const activeSummary = sessions.find((s) => s.session_id === activeSessionId);
 
   const handleSubmit = () => {
     const clean = draft.trim();
@@ -95,32 +117,41 @@ export function ChatPanel({
     <div className="panel-body">
       {showChatMetaToolbar && (
         <div className="chat-toolbar">
-          <div className="stage-group">
-            <span className="muted-text">Thread:</span>
-            <input
-              className="input thread-input"
-              value={threadDraft}
-              onChange={(e) => setThreadDraft(e.target.value)}
-              onBlur={() => {
-                const clean = threadDraft.trim();
-                if (clean && clean !== threadId) {
-                  onChangeThreadId(clean);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  const clean = threadDraft.trim();
-                  if (clean) onChangeThreadId(clean);
-                }
-              }}
-            />
+          <div className="stage-group session-toolbar-group">
+            <select
+              className="select session-select"
+              value={activeSessionId}
+              onChange={(e) => onSelectSession(e.target.value)}
+              disabled={isStreaming || sessionsLoading}
+              title={activeSummary?.title ?? activeSessionId}
+            >
+              {!activeSummary && (
+                <option value={activeSessionId}>
+                  {activeSessionId === "default"
+                    ? "Phiên mặc định"
+                    : `Phiên ${activeSessionId.slice(0, 8)}`}
+                </option>
+              )}
+              {sessions.map((sess) => (
+                <option key={sess.session_id} value={sess.session_id}>
+                  {sess.title} ({sess.message_count})
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              className="btn danger"
-              onClick={onResetThread}
+              className="btn primary"
+              onClick={onCreateSession}
               disabled={isStreaming}
             >
-              Reset Thread
+              + Chat mới
+            </button>
+            <button
+              type="button"
+              className={`btn ${drawerOpen ? "active" : ""}`}
+              onClick={() => setDrawerOpen((prev) => !prev)}
+            >
+              Phiên ({sessions.length})
             </button>
           </div>
 
@@ -147,6 +178,26 @@ export function ChatPanel({
             </select>
           </div>
         </div>
+      )}
+
+      {showChatMetaToolbar && drawerOpen && (
+        <SessionListDrawer
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          loading={sessionsLoading}
+          disabled={isStreaming}
+          onSelectSession={(sid) => {
+            onSelectSession(sid);
+            setDrawerOpen(false);
+          }}
+          onCreateSession={() => {
+            onCreateSession();
+            setDrawerOpen(false);
+          }}
+          onRenameSession={onRenameSession}
+          onDeleteSession={onDeleteSession}
+          onClose={() => setDrawerOpen(false)}
+        />
       )}
 
       <div className="voice-bar">
@@ -203,7 +254,29 @@ export function ChatPanel({
       </div>
 
       <div className="chat-messages">
-        {messages.length === 0 && (
+        {hasMoreHistory && (
+          <div className="history-load-more-row">
+            <button
+              type="button"
+              className="btn"
+              onClick={onLoadOlderMessages}
+              disabled={historyLoading}
+            >
+              {historyLoading
+                ? "Đang tải..."
+                : `Tải thêm tin nhắn cũ (còn ${Math.max(
+                    0,
+                    historyTotalCount - messages.length
+                  )} tin)`}
+            </button>
+          </div>
+        )}
+
+        {historyLoading && messages.length === 0 && (
+          <div className="chat-empty">Đang tải lịch sử hội thoại...</div>
+        )}
+
+        {!historyLoading && messages.length === 0 && (
           <div className="chat-empty">
             Bắt đầu trò chuyện với Sora bằng tiếng Việt hoặc tiếng Anh. Cảm xúc,
             biểu cảm khuôn mặt, animation 3D và MCP tools sẽ phản ứng trực tiếp theo từng lượt chat.
@@ -214,6 +287,7 @@ export function ChatPanel({
           <div key={msg.id} className={`msg-row ${msg.role}`}>
             <div className="msg-meta">
               {msg.role === "user" ? "Bạn" : "Sora"}
+              {msg.source === "voice" ? " (Voice)" : ""}
               {msg.streaming ? " (đang trả lời...)" : ""}
             </div>
             <div className="msg-bubble">

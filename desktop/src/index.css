@@ -443,6 +443,112 @@ textarea {
   flex-wrap: wrap;
 }
 
+.session-toolbar-group {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.session-select {
+  max-width: 220px;
+  flex: 1 1 130px;
+  text-overflow: ellipsis;
+}
+
+.session-drawer {
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(11, 15, 23, 0.72);
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+}
+
+.session-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.session-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.session-item-main {
+  flex: 1 1 180px;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-item-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-item-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.session-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.session-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.session-rename-input {
+  flex: 1 1 160px;
+}
+
+.history-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+
 .chat-messages {
   flex: 1;
   min-height: 0;
@@ -747,12 +853,17 @@ textarea {
   }
 
   .chat-toolbar,
+  .session-drawer,
   .voice-bar,
   .chat-messages,
   .chat-composer,
   .panel-scroll {
     padding-left: 10px;
     padding-right: 10px;
+  }
+
+  .session-select {
+    max-width: 100%;
   }
 
   .msg-row {
