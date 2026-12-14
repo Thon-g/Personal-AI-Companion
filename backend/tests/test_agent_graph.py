@@ -2,6 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, AsyncIterator
+from unittest.mock import patch
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
@@ -219,6 +220,28 @@ class TestAgentGraph(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk_text, "Chao ban nhe!")
         self.assertEqual(events[-1].data["content"], "Chao ban nhe!")
         self.assertEqual(events[-1].data["affection_points"], 52)
+
+    async def test_chat_node_falls_back_to_persona_example_when_missing(self):
+        from src.agent.nodes.chat_node import ChatNode
+
+        missing_persona = Path("nonexistent_persona_for_ci_test.txt")
+        with patch("src.agent.nodes.chat_node.DEFAULT_PERSONA_PATH", missing_persona):
+            node = ChatNode(llm_service=FakeLLMService(FakeChatModel()))
+        prepared = node._prepare_messages(
+            {
+                "messages": [],
+                "relationship_tier": "warm",
+                "affection_points": 52,
+                "assistant_mood": "happy",
+                "user_emotion": "happy",
+                "emotion_intensity": 0.9,
+                "response_style": "friendly",
+                "recalled_context": "",
+            }
+        )
+        prompt_text = str(prepared[0].content)
+        self.assertIn("warm (52/100)", prompt_text)
+        self.assertIn("assistant_mood): happy", prompt_text)
 
 
 if __name__ == "__main__":

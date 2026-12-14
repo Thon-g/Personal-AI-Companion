@@ -17,6 +17,9 @@ from src.core.interfaces.mcp import BaseToolProvider, BaseToolRouter
 logger = logging.getLogger(__name__)
 
 DEFAULT_PERSONA_PATH = Path(__file__).resolve().parent.parent / "prompts" / "persona.txt"
+DEFAULT_EXAMPLE_PERSONA_PATH = (
+    Path(__file__).resolve().parent.parent / "prompts" / "persona.example.txt"
+)
 
 
 def _chunk_to_ai_message(merged: Any) -> AIMessage:
@@ -49,7 +52,12 @@ class ChatNode:
         max_tool_iterations: int = 5,
     ):
         self._llm_service = llm_service
-        resolved_path = prompt_path or DEFAULT_PERSONA_PATH
+        if prompt_path is not None:
+            resolved_path = prompt_path
+        elif DEFAULT_PERSONA_PATH.is_file():
+            resolved_path = DEFAULT_PERSONA_PATH
+        else:
+            resolved_path = DEFAULT_EXAMPLE_PERSONA_PATH
         self._persona_template = resolved_path.read_text(encoding="utf-8")
         self._tool_provider = tool_provider
         self._tool_router = tool_router
