@@ -489,6 +489,7 @@ export function App() {
         setEmotionState(data);
         sceneManagerRef.current?.expressions.applyAssistantState({
           assistantMood: data.assistant_mood,
+          facialExpression: data.facial_expression,
           userEmotion: data.user_emotion || data.emotion,
           emotionIntensity: data.emotion_intensity,
           relationshipTier: data.relationship_tier,
@@ -761,6 +762,7 @@ export function App() {
               setEmotionState(data);
               sceneManagerRef.current?.expressions.applyAssistantState({
                 assistantMood: data.assistant_mood,
+                facialExpression: data.facial_expression,
                 userEmotion: data.user_emotion || data.emotion,
                 emotionIntensity: data.emotion_intensity,
                 relationshipTier: data.relationship_tier,

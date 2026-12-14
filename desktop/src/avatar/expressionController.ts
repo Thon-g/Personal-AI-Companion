@@ -13,20 +13,19 @@ function clamp01(value: number): number {
 
 export function buildMoodExpressionTargets(params: {
   mood: string;
+  facialExpression?: string;
   userEmotion?: string;
   intensity?: number;
   relationshipTier?: string;
 }): Record<string, number> {
-  const mood = (params.mood || "neutral").toLowerCase();
-  const emotion = (params.userEmotion || mood).toLowerCase();
+  const mood = (params.facialExpression || params.mood || "neutral").toLowerCase();
   const intensity = clamp01(params.intensity ?? 0.65);
-  const tier = (params.relationshipTier || "neutral").toLowerCase();
 
   switch (mood) {
     case "happy":
       return {
         happy: clamp01(0.35 + intensity * 0.5),
-        relaxed: tier === "warm" || tier === "close" ? 0.25 : 0.1,
+        relaxed: 0.15,
       };
     case "excited":
       return {
@@ -37,6 +36,11 @@ export function buildMoodExpressionTargets(params: {
       return {
         surprised: clamp01(0.2 + intensity * 0.25),
         relaxed: 0.15,
+      };
+    case "caring":
+      return {
+        sad: clamp01(0.2 + intensity * 0.25),
+        relaxed: 0.2,
       };
     case "sad":
       return {
@@ -51,15 +55,8 @@ export function buildMoodExpressionTargets(params: {
         angry: clamp01(0.6 + intensity * 0.35),
       };
     case "neutral":
-    default: {
-      if (emotion === "happy" && (tier === "warm" || tier === "close")) {
-        return { relaxed: 0.25, happy: 0.12 };
-      }
-      if (tier === "warm" || tier === "close") {
-        return { relaxed: 0.18 };
-      }
+    default:
       return { neutral: 0.2 };
-    }
   }
 }
 
@@ -141,14 +138,16 @@ export class FacialExpressionController {
 
   applyAssistantState(params: {
     assistantMood: string;
+    facialExpression?: string;
     userEmotion?: string;
     emotionIntensity?: number;
     relationshipTier?: string;
   }): void {
     this.autoResetAtMs = null;
-    this.activeMood = params.assistantMood || "neutral";
+    this.activeMood = params.facialExpression || params.assistantMood || "neutral";
     this.autoTargets = buildMoodExpressionTargets({
-      mood: this.activeMood,
+      mood: params.assistantMood,
+      facialExpression: params.facialExpression,
       userEmotion: params.userEmotion,
       intensity: params.emotionIntensity,
       relationshipTier: params.relationshipTier,

@@ -158,6 +158,32 @@ export class AnimationController {
     this.pendingAnimation = "";
 
     const action = this.mixer.clipAction(clip);
+    const isBodyTrack = hasHumanoidBoneTracks(clip);
+
+    if (isBodyTrack) {
+      if (this.currentOverlayAction) {
+        this.currentOverlayAction.clampWhenFinished = false;
+        this.currentOverlayAction.fadeOut(0.3);
+        this.currentOverlayAction = null;
+        this.overlayAnimation = "";
+      }
+      if (loop && this.currentBodyAction === action && action.isRunning()) {
+        this.bodyAnimation = cleanPath;
+        this.activeAnimation = cleanPath;
+        this.listener?.(cleanPath);
+        return;
+      }
+    } else if (
+      loop &&
+      this.currentOverlayAction === action &&
+      action.isRunning()
+    ) {
+      this.overlayAnimation = "";
+      this.activeAnimation = cleanPath;
+      this.listener?.(cleanPath);
+      return;
+    }
+
     action.reset();
     if (loop) {
       action.setLoop(THREE.LoopRepeat, Infinity);
@@ -169,13 +195,7 @@ export class AnimationController {
     action.enabled = true;
     action.play();
 
-    if (hasHumanoidBoneTracks(clip)) {
-      if (this.currentOverlayAction) {
-        this.currentOverlayAction.clampWhenFinished = false;
-        this.currentOverlayAction.fadeOut(0.3);
-        this.currentOverlayAction = null;
-        this.overlayAnimation = "";
-      }
+    if (isBodyTrack) {
       if (this.currentBodyAction && this.currentBodyAction !== action) {
         this.currentBodyAction.crossFadeTo(action, 0.4, false);
       }

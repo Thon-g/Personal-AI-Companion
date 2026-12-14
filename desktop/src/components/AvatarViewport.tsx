@@ -106,6 +106,11 @@ export function AvatarViewport({
               <span className="hud-value">
                 {emotionState.relationship_tier} ({emotionState.affection_points}/
                 {affectionMax})
+                {(emotionState.positive_streak ?? 0) >= 2
+                  ? ` [+${emotionState.positive_streak}]`
+                  : (emotionState.negative_streak ?? 0) >= 2
+                  ? ` [-${emotionState.negative_streak}]`
+                  : ""}
               </span>
             </div>
             <div className="affection-bar-track">

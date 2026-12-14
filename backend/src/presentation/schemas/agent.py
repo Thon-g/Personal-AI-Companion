@@ -13,10 +13,17 @@ class AgentChatRequest(BaseModel):
 class EmotionEvaluationSchema(BaseModel):
     emotion: str
     user_emotion: str = ""
+    user_attitude: str = "neutral"
+    attitude_target: str = "unclear"
+    intent: str = "chat"
+    attitude_confidence: float = 0.0
     assistant_mood: str = "neutral"
     emotion_intensity: float
     affection_delta: int
+    positive_streak: int = 0
+    negative_streak: int = 0
     animation: str
+    facial_expression: str = ""
     response_style: str
     probabilities: dict[str, float] = Field(default_factory=dict)
 
