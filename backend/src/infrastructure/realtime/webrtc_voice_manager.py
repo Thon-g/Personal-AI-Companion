@@ -1,11 +1,12 @@
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
+import inspect
 import json
 import logging
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from aiortc import (
@@ -26,8 +27,10 @@ from src.core.interfaces.speech import (
 )
 from src.core.services.speech_text import StreamingSentenceChunker
 from src.core.use_cases.agent_use_case import AgentUseCase
+from src.core.use_cases.chat_session_use_case import ChatSessionUseCase
 from src.domain.models.assistant import EmotionType, RelationshipTier
 from src.domain.models.chat import ChatMessage, ChatRole
+from src.domain.models.chat_session import ChatMessageMetadata
 from src.domain.models.speech import (
     AudioChunk,
     TTSSynthesisRequest,
@@ -68,6 +71,7 @@ class VoiceSession:
         stt_partial_interval_ms: int = 650,
         tts_first_clause_chars: int = 28,
         tts_min_sentence_chars: int = 20,
+        chat_session_use_case: ChatSessionUseCase | None = None,
     ):
         self.session_id = session_id
         self.pc = pc
@@ -77,6 +81,7 @@ class VoiceSession:
         self._tts_service = tts_service
         self._vad_service = vad_service
         self._voice_catalog = voice_catalog
+        self._chat_session_use_case = chat_session_use_case
         self._config = initial_config
         self._stt_streaming = bool(stt_streaming)
         self._tts_min_sentence_chars = max(1, int(tts_min_sentence_chars))
@@ -457,15 +462,66 @@ class VoiceSession:
                 )
 
             done_payload: dict[str, Any] | None = None
-            async for stream_event in use_case.execute_stream(
-                messages=[ChatMessage(role=ChatRole.USER, content=user_text)],
-                thread_id=self._config.thread_id,
-                affection_points=self._config.affection_points,
-            ):
+            turn_source: Literal["voice", "text"] = (
+                "voice" if audio_pcm_f32 is not None else "text"
+            )
+            turn_meta: dict[str, Any] = {
+                "assistant_mood": "neutral",
+                "user_emotion": "neutral",
+                "emotion_intensity": 0.5,
+                "affection_delta": 0,
+                "affection_points": (
+                    self._config.affection_points
+                    if self._config.affection_points is not None
+                    else 50
+                ),
+                "relationship_tier": "neutral",
+                "animation": "",
+                "tool_calls": [],
+                "tool_results": [],
+            }
+            stream_kwargs: dict[str, Any] = {
+                "messages": [ChatMessage(role=ChatRole.USER, content=user_text)],
+                "thread_id": self._config.thread_id,
+                "affection_points": self._config.affection_points,
+            }
+            if "persist_history" in inspect.signature(use_case.execute_stream).parameters:
+                stream_kwargs["persist_history"] = False
+
+            async for stream_event in use_case.execute_stream(**stream_kwargs):
                 if gen_id != self._generation_id or self._closed:
                     break
 
                 if stream_event.event == "emotion_update":
+                    turn_meta["assistant_mood"] = str(
+                        stream_event.data.get("assistant_mood", turn_meta["assistant_mood"])
+                    )
+                    turn_meta["user_emotion"] = str(
+                        stream_event.data.get(
+                            "user_emotion",
+                            stream_event.data.get("emotion", turn_meta["user_emotion"]),
+                        )
+                    )
+                    turn_meta["emotion_intensity"] = float(
+                        stream_event.data.get(
+                            "emotion_intensity", turn_meta["emotion_intensity"]
+                        )
+                    )
+                    turn_meta["affection_delta"] = int(
+                        stream_event.data.get(
+                            "affection_delta", turn_meta["affection_delta"]
+                        )
+                    )
+                    turn_meta["affection_points"] = int(
+                        stream_event.data.get(
+                            "affection_points", turn_meta["affection_points"]
+                        )
+                    )
+                    turn_meta["relationship_tier"] = str(
+                        stream_event.data.get(
+                            "relationship_tier", turn_meta["relationship_tier"]
+                        )
+                    )
                     try:
                         state_ref["mood"] = EmotionType(
                             str(stream_event.data.get("assistant_mood", "neutral"))
@@ -505,6 +561,9 @@ class VoiceSession:
                         self._emit_event(emotion_ev)
                         self._emit_event(face_ev)
                 elif stream_event.event == "play_animation":
+                    turn_meta["animation"] = str(
+                        stream_event.data.get("animation") or ""
+                    )
                     anim_ev = VoiceEvent(
                         event="play_animation",
                         generation_id=gen_id,
@@ -526,6 +585,26 @@ class VoiceSession:
                     if tts_task is not None and delta:
                         for sentence in chunker.push(delta):
                             tts_queue.put_nowait(sentence)
+                elif stream_event.event == "tool_call":
+                    calls = stream_event.data.get("tools") or []
+                    if isinstance(calls, list):
+                        turn_meta["tool_calls"].extend(calls)
+                    self._emit_event(
+                        VoiceEvent(
+                            event="tool_call",
+                            generation_id=gen_id,
+                            data=stream_event.data,
+                        )
+                    )
+                elif stream_event.event == "tool_result":
+                    turn_meta["tool_results"].append(dict(stream_event.data))
+                    self._emit_event(
+                        VoiceEvent(
+                            event="tool_result",
+                            generation_id=gen_id,
+                            data=stream_event.data,
+                        )
+                    )
                 elif stream_event.event == "done":
                     done_payload = stream_event.data
                 else:
@@ -547,6 +626,52 @@ class VoiceSession:
                 tts_queue.put_nowait(None)
 
             if done_payload is not None:
+                if self._chat_session_use_case is not None:
+                    assistant_text = str(done_payload.get("content") or "").strip()
+                    if user_text and assistant_text:
+                        tools_used = [
+                            str(t)
+                            for t in (done_payload.get("tools_used") or [])
+                            if str(t).strip()
+                        ]
+                        resolved_meta = ChatMessageMetadata(
+                            assistant_mood=str(
+                                done_payload.get(
+                                    "assistant_mood", turn_meta["assistant_mood"]
+                                )
+                            ),
+                            user_emotion=turn_meta["user_emotion"],
+                            emotion_intensity=turn_meta["emotion_intensity"],
+                            affection_delta=turn_meta["affection_delta"],
+                            affection_points=int(
+                                done_payload.get(
+                                    "affection_points", turn_meta["affection_points"]
+                                )
+                            ),
+                            relationship_tier=str(
+                                done_payload.get(
+                                    "relationship_tier", turn_meta["relationship_tier"]
+                                )
+                            ),
+                            animation=turn_meta["animation"],
+                            tools_used=tools_used,
+                            tool_calls=turn_meta["tool_calls"],
+                            tool_results=turn_meta["tool_results"],
+                            source=turn_source,
+                            provider=self._config.provider or "",
+                        )
+                        try:
+                            await self._chat_session_use_case.record_turn(
+                                session_id=self._config.thread_id,
+                                user_text=user_text,
+                                assistant_text=assistant_text,
+                                metadata=resolved_meta,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Failed to record voice turn for session=%s",
+                                self._config.thread_id,
+                            )
                 emitted_done = dict(done_payload)
                 emitted_done["tts_pending"] = tts_task is not None
                 self._emit_event(
@@ -743,12 +868,14 @@ class WebRTCVoiceManager:
         tts_first_clause_chars: int = 28,
         tts_min_sentence_chars: int = 20,
         tts_prebuffer_ms: int = 200,
+        chat_session_use_case: ChatSessionUseCase | None = None,
     ):
         self._agent_factory = agent_factory
         self._stt_service = stt_service
         self._tts_service = tts_service
         self._vad_factory = vad_factory
         self._voice_catalog = voice_catalog
+        self._chat_session_use_case = chat_session_use_case
         self._stun_url = (stun_url or "").strip()
         self._vad_threshold = vad_threshold
         self._vad_min_silence_ms = vad_min_silence_ms
@@ -803,6 +930,7 @@ class WebRTCVoiceManager:
             stt_partial_interval_ms=self._stt_partial_interval_ms,
             tts_first_clause_chars=self._tts_first_clause_chars,
             tts_min_sentence_chars=self._tts_min_sentence_chars,
+            chat_session_use_case=self._chat_session_use_case,
         )
         self._sessions[resolved_id] = session
 

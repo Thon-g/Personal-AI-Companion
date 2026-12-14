@@ -133,7 +133,7 @@ export function SystemDrawer({
           </button>
         </div>
         <div className="toggle-row">
-          <span>Thanh Thread & Provider ở Chat</span>
+          <span>Thanh Phiên chat & Provider ở Chat</span>
           <button
             type="button"
             className={`btn ${uiSettings.showChatMetaToolbar ? "active" : ""}`}
