@@ -232,16 +232,22 @@ class TestAgentGraph(unittest.IsolatedAsyncioTestCase):
                 "messages": [],
                 "relationship_tier": "warm",
                 "affection_points": 52,
+                "affection_delta": 2,
+                "positive_streak": 1,
+                "negative_streak": 0,
                 "assistant_mood": "happy",
                 "user_emotion": "happy",
+                "user_attitude": "warm",
+                "attitude_target": "assistant",
                 "emotion_intensity": 0.9,
                 "response_style": "friendly",
                 "recalled_context": "",
             }
         )
         prompt_text = str(prepared[0].content)
-        self.assertIn("warm (52/100)", prompt_text)
+        self.assertIn("warm (52/100", prompt_text)
         self.assertIn("assistant_mood): happy", prompt_text)
+        self.assertIn("Thái độ tới Sora: warm", prompt_text)
 
 
 if __name__ == "__main__":
