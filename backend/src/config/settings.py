@@ -95,13 +95,19 @@ class Settings(BaseSettings):
     affection_tier_cold_max: int
     affection_tier_neutral_max: int
     affection_tier_warm_max: int
-    affection_neutral_score: float
-    affection_positive_scale: float
-    affection_positive_max_delta: int
-    affection_negative_scale: float
-    affection_negative_max_delta: int
-    affection_angry_penalty_extra: int
-    affection_annoyed_penalty_extra: int
+    affection_attitude_confidence_threshold: float = 0.80
+    affection_friendly_delta: int = 1
+    affection_warm_delta: int = 2
+    affection_rude_delta: int = -1
+    affection_hostile_delta: int = -2
+    affection_positive_streak_step: int = 1
+    affection_positive_streak_bonus: float = 0.5
+    affection_positive_streak_max_delta: int = 3
+    affection_negative_streak_step: int = 1
+    affection_negative_streak_bonus: float = 0.5
+    affection_negative_streak_max_delta: int = 3
+    affection_negative_streak_decay: int = 1
+    affection_neutral_resets_streak: bool = False
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE) if ENV_FILE.exists() else None,

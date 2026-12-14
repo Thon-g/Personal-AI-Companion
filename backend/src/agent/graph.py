@@ -30,10 +30,12 @@ from src.domain.models.assistant import (
     AffectionPolicyConfig,
     AgentResponse,
     AgentStreamEvent,
+    AttitudeTarget,
     EmotionEvaluation,
     EmotionType,
     RelationshipTier,
     ResponseStyle,
+    UserAttitude,
 )
 
 logger = logging.getLogger(__name__)
@@ -152,7 +154,7 @@ class LangGraphAgentService(BaseAgentService):
         self,
         run_config: RunnableConfig,
         affection_points: int | None,
-    ) -> tuple[int, EmotionType, int]:
+    ) -> tuple[int, EmotionType, int, int, int]:
         resolved_points = (
             self._affection_config.clamp_points(affection_points)
             if affection_points is not None
@@ -162,6 +164,8 @@ class LangGraphAgentService(BaseAgentService):
         )
         resolved_mood = EmotionType.NEUTRAL
         resolved_cooldown = 0
+        resolved_pos_streak = 0
+        resolved_neg_streak = 0
 
         if self._checkpointer is not None:
             snapshot = await self._graph.aget_state(run_config)
@@ -178,8 +182,18 @@ class LangGraphAgentService(BaseAgentService):
                         resolved_mood = EmotionType.NEUTRAL
                 if "animation_cooldown_remaining" in values:
                     resolved_cooldown = max(0, int(values["animation_cooldown_remaining"]))
+                if "positive_streak" in values:
+                    resolved_pos_streak = max(0, int(values["positive_streak"]))
+                if "negative_streak" in values:
+                    resolved_neg_streak = max(0, int(values["negative_streak"]))
 
-        return resolved_points, resolved_mood, resolved_cooldown
+        return (
+            resolved_points,
+            resolved_mood,
+            resolved_cooldown,
+            resolved_pos_streak,
+            resolved_neg_streak,
+        )
 
     async def _prepare_invocation(
         self,
@@ -191,9 +205,13 @@ class LangGraphAgentService(BaseAgentService):
             "configurable": {"thread_id": thread_id},
             "recursion_limit": max(25, self._max_tool_iterations * 3 + 10),
         }
-        resolved_points, resolved_mood, resolved_cooldown = (
-            await self._resolve_persistent_state(run_config, affection_points)
-        )
+        (
+            resolved_points,
+            resolved_mood,
+            resolved_cooldown,
+            resolved_pos_streak,
+            resolved_neg_streak,
+        ) = await self._resolve_persistent_state(run_config, affection_points)
         lc_messages = [
             _ROLE_TO_LC.get(msg.role, HumanMessage)(content=msg.content)
             for msg in messages
@@ -203,12 +221,19 @@ class LangGraphAgentService(BaseAgentService):
             "thread_id": thread_id,
             "emotion": EmotionType.NEUTRAL.value,
             "user_emotion": EmotionType.NEUTRAL.value,
+            "user_attitude": UserAttitude.NEUTRAL.value,
+            "attitude_target": AttitudeTarget.UNCLEAR.value,
+            "attitude_intent": "chat",
+            "attitude_confidence": 0.0,
             "assistant_mood": resolved_mood.value,
             "emotion_intensity": 0.5,
             "affection_delta": 0,
             "affection_points": resolved_points,
+            "positive_streak": resolved_pos_streak,
+            "negative_streak": resolved_neg_streak,
             "relationship_tier": self._affection_config.tier_for(resolved_points).value,
             "animation": "",
+            "facial_expression": EmotionType.NEUTRAL.value,
             "animation_cooldown_remaining": resolved_cooldown,
             "response_style": ResponseStyle.NEUTRAL_POLITE.value,
             "recalled_context": "",
@@ -228,13 +253,29 @@ class LangGraphAgentService(BaseAgentService):
         return str(provider), str(model)
 
     def _build_evaluation_from_state(self, state: dict[str, Any]) -> EmotionEvaluation:
+        try:
+            attitude = UserAttitude(str(state.get("user_attitude", UserAttitude.NEUTRAL.value)))
+        except ValueError:
+            attitude = UserAttitude.NEUTRAL
+        try:
+            target = AttitudeTarget(str(state.get("attitude_target", AttitudeTarget.UNCLEAR.value)))
+        except ValueError:
+            target = AttitudeTarget.UNCLEAR
+
         return EmotionEvaluation(
             emotion=EmotionType(state["emotion"]),
             emotion_intensity=float(state["emotion_intensity"]),
+            user_attitude=attitude,
+            attitude_target=target,
+            intent=str(state.get("attitude_intent", "chat")),
+            attitude_confidence=float(state.get("attitude_confidence", 0.0)),
             affection_delta=int(state["affection_delta"]),
             animation=str(state["animation"]),
+            facial_expression=str(state.get("facial_expression", "")),
             response_style=ResponseStyle(state["response_style"]),
             assistant_mood=EmotionType(state.get("assistant_mood", EmotionType.NEUTRAL.value)),
+            positive_streak=max(0, int(state.get("positive_streak", 0))),
+            negative_streak=max(0, int(state.get("negative_streak", 0))),
             probabilities=dict(state.get("judge_probabilities", {})),
         )
 
@@ -311,10 +352,17 @@ class LangGraphAgentService(BaseAgentService):
                                 data={
                                     "emotion": judge_out["emotion"],
                                     "user_emotion": judge_out["user_emotion"],
+                                    "user_attitude": judge_out.get("user_attitude", "neutral"),
+                                    "attitude_target": judge_out.get("attitude_target", "unclear"),
+                                    "intent": judge_out.get("attitude_intent", "chat"),
+                                    "attitude_confidence": judge_out.get("attitude_confidence", 0.0),
                                     "assistant_mood": judge_out["assistant_mood"],
+                                    "facial_expression": judge_out.get("facial_expression", "neutral"),
                                     "emotion_intensity": judge_out["emotion_intensity"],
                                     "affection_delta": judge_out["affection_delta"],
                                     "affection_points": judge_out["affection_points"],
+                                    "positive_streak": judge_out.get("positive_streak", 0),
+                                    "negative_streak": judge_out.get("negative_streak", 0),
                                     "relationship_tier": judge_out["relationship_tier"],
                                     "response_style": judge_out["response_style"],
                                     "animation_cooldown_remaining": judge_out[

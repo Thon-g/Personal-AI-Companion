@@ -19,10 +19,17 @@ export interface ChatMessagePayload {
 export interface EmotionUpdateData {
   emotion: string;
   user_emotion?: string;
+  user_attitude?: string;
+  attitude_target?: string;
+  intent?: string;
+  attitude_confidence?: number;
   assistant_mood: EmotionMood | string;
+  facial_expression?: string;
   emotion_intensity: number;
   affection_delta: number;
   affection_points: number;
+  positive_streak?: number;
+  negative_streak?: number;
   relationship_tier: RelationshipTier | string;
   response_style: string;
   animation_cooldown_remaining?: number;

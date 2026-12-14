@@ -49,6 +49,8 @@ class JudgeNode:
         )
         current_tier = affection_cfg.tier_for(current_points)
         previous_mood = _parse_mood(state.get("assistant_mood", EmotionType.NEUTRAL.value))
+        positive_streak = max(0, int(state.get("positive_streak", 0)))
+        negative_streak = max(0, int(state.get("negative_streak", 0)))
         cooldown_remaining = max(0, int(state.get("animation_cooldown_remaining", 0)))
 
         target_index, user_message = find_latest_human_message(messages)
@@ -82,6 +84,8 @@ class JudgeNode:
             affection_points=current_points,
             relationship_tier=current_tier,
             previous_mood=previous_mood,
+            positive_streak=positive_streak,
+            negative_streak=negative_streak,
             animation_cooldown_remaining=cooldown_remaining,
             available_animations=filtered_animations,
         )
@@ -97,18 +101,27 @@ class JudgeNode:
                 current_affection=context.affection_points,
                 cooldown_remaining=context.animation_cooldown_remaining,
                 available_animations=all_animations,
+                positive_streak=context.positive_streak,
+                negative_streak=context.negative_streak,
             )
         )
 
         return {
             "emotion": gated_eval.emotion.value,
             "user_emotion": gated_eval.user_emotion.value,
+            "user_attitude": gated_eval.user_attitude.value,
+            "attitude_target": gated_eval.attitude_target.value,
+            "attitude_intent": gated_eval.intent,
+            "attitude_confidence": gated_eval.attitude_confidence,
             "assistant_mood": gated_eval.assistant_mood.value,
             "emotion_intensity": gated_eval.emotion_intensity,
             "affection_delta": gated_eval.affection_delta,
             "affection_points": updated_points,
+            "positive_streak": gated_eval.positive_streak,
+            "negative_streak": gated_eval.negative_streak,
             "relationship_tier": updated_tier.value,
             "animation": gated_eval.animation,
+            "facial_expression": gated_eval.facial_expression,
             "animation_cooldown_remaining": next_cooldown,
             "response_style": gated_eval.response_style.value,
             "judge_probabilities": gated_eval.probabilities,
