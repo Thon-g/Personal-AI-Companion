@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { backendClient } from "../api/backendClient";
+import { IconRefresh } from "./Icons";
 import type { KnowledgeDocument, KnowledgeSearchResult } from "../types/assistant";
 
 export function KnowledgePanel() {
@@ -68,99 +69,123 @@ export function KnowledgePanel() {
   };
 
   return (
-    <div className="panel-scroll">
-      <div className="section-card">
-        <div className="section-header">
-          <span className="section-title">Nạp tài liệu RAG (PDF / TXT / MD)</span>
-          <div className="stage-group">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.txt,.md"
-              hidden
-              onChange={handleUpload}
-            />
-            <button
-              type="button"
-              className="btn primary"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading ? "Đang nạp..." : "Tải file lên"}
-            </button>
-            <button type="button" className="btn" onClick={() => void loadDocuments()}>
-              Làm mới
-            </button>
-          </div>
-        </div>
-        {errorMsg && (
-          <div style={{ color: "#fca5a5", fontSize: 12 }}>{errorMsg}</div>
-        )}
-      </div>
-
-      <div className="section-card">
-        <div className="section-header">
-          <span className="section-title">Tìm thử trong Knowledge Base</span>
-        </div>
-        <div className="stage-group">
-          <input
-            className="input"
-            style={{ flex: 1 }}
-            placeholder="Nhập từ khóa hoặc câu hỏi kiểm tra RAG..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleSearch();
-            }}
-          />
-          <button type="button" className="btn" onClick={() => void handleSearch()}>
-            Tìm kiếm
-          </button>
-        </div>
-
-        {searchResults.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {searchResults.map((res, idx) => (
-              <div key={`${res.chunk.document_id}-${res.chunk.chunk_index}-${idx}`} className="list-item">
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <strong>
-                    {res.filename} (score: {res.score.toFixed(3)})
-                  </strong>
-                  <span className="muted-text">{res.chunk.content}</span>
-                </div>
+    <div className="panel-body">
+      <div className="panel-scroll">
+        <div className="panel-sections">
+          <div className="panel-section">
+            <div className="section-header">
+              <span className="section-title">Tài liệu RAG (PDF / TXT / MD)</span>
+              <div className="stage-group">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.txt,.md"
+                  hidden
+                  onChange={handleUpload}
+                />
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploading ? "Đang nạp..." : "Tải tài liệu"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon-label"
+                  onClick={() => void loadDocuments()}
+                  title="Làm mới danh sách"
+                >
+                  <IconRefresh size={13} />
+                  <span>Làm mới</span>
+                </button>
               </div>
-            ))}
+            </div>
+            {errorMsg && <div className="inline-error-text">{errorMsg}</div>}
           </div>
-        )}
-      </div>
 
-      <div className="section-card">
-        <div className="section-header">
-          <span className="section-title">Tài liệu đã lưu ({documents.length})</span>
-        </div>
-        {loading ? (
-          <div className="muted-text">Đang tải danh sách...</div>
-        ) : documents.length === 0 ? (
-          <div className="muted-text">Chưa có tài liệu nào trong cơ sở tri thức.</div>
-        ) : (
-          documents.map((doc) => (
-            <div key={doc.id} className="list-item">
-              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                <strong>{doc.filename}</strong>
-                <span className="muted-text">
-                  {doc.chunk_count} chunks | {doc.content_type}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn danger"
-                onClick={() => void handleDelete(doc.id)}
-              >
-                Xóa
+          <div className="panel-section">
+            <div className="section-header">
+              <span className="section-title">Kiểm tra truy xuất kiến thức</span>
+            </div>
+            <div className="stage-group">
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Nhập từ khóa hoặc câu hỏi kiểm tra RAG..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleSearch();
+                }}
+              />
+              <button type="button" className="btn" onClick={() => void handleSearch()}>
+                Tìm kiếm
               </button>
             </div>
-          ))
-        )}
+
+            {searchResults.length > 0 && (
+              <div className="item-stack">
+                {searchResults.map((res, idx) => (
+                  <div
+                    key={`${res.chunk.document_id}-${res.chunk.chunk_index}-${idx}`}
+                    className="list-item"
+                  >
+                    <div className="list-item-main">
+                      <div className="list-item-title-row">
+                        <strong>{res.filename}</strong>
+                        <span className="tag-badge">
+                          score: {res.score.toFixed(3)}
+                        </span>
+                      </div>
+                      <span className="muted-text">{res.chunk.content}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="panel-section">
+            <div className="section-header">
+              <span className="section-title">
+                Danh sách tài liệu ({documents.length})
+              </span>
+            </div>
+            {loading ? (
+              <div className="muted-text">Đang tải danh sách...</div>
+            ) : documents.length === 0 ? (
+              <div className="muted-text">
+                Chưa có tài liệu nào trong cơ sở tri thức.
+              </div>
+            ) : (
+              <div className="item-stack">
+                {documents.map((doc) => (
+                  <div key={doc.id} className="list-item">
+                    <div className="list-item-main">
+                      <div className="list-item-title-row">
+                        <strong>{doc.filename}</strong>
+                        <span className="status-pill">
+                          <span className="status-dot online" />
+                          Indexed · {doc.chunk_count} chunks
+                        </span>
+                      </div>
+                      <span className="muted-text">{doc.content_type}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => void handleDelete(doc.id)}
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -116,6 +116,32 @@ class PostgresDatabaseManager:
 
             CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding
                 ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                session_id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL DEFAULT 'local',
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                last_mood TEXT NOT NULL DEFAULT 'neutral',
+                affection_points INTEGER NOT NULL DEFAULT 50,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_sessions_status_updated
+                ON chat_sessions (status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id BIGSERIAL PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES chat_sessions(session_id) ON DELETE CASCADE,
+                sender_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_session_time
+                ON chat_messages (session_id, created_at DESC, id DESC);
             """
         )
 

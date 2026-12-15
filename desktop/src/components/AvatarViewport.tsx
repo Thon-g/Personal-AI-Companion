@@ -1,7 +1,19 @@
-import { useEffect, useRef, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { DiagnosticsPopover } from "./DiagnosticsPopover";
+import {
+  IconActivity,
+  IconCollapse,
+  IconMic,
+  IconMicOff,
+  IconSliders,
+  IconStop,
+  IconVolume,
+  IconVolumeOff,
+} from "./Icons";
 import type { CameraPreset } from "../avatar/vrmSceneManager";
 import type {
   EmotionUpdateData,
+  ExpressionControlMode,
   HudDisplayMode,
   VoiceConnectionState,
   VoiceVadStatus,
@@ -19,7 +31,7 @@ interface AvatarViewportProps {
   loadError: string | null;
   emotionState: EmotionUpdateData;
   activeAnimation: string;
-  expressionMode: "auto" | "manual";
+  expressionMode: ExpressionControlMode;
   affectionMin?: number;
   affectionMax?: number;
   voiceConnState: VoiceConnectionState;
@@ -28,6 +40,8 @@ interface AvatarViewportProps {
   hudMode: HudDisplayMode;
   showStageToolbar: boolean;
   focusMode: boolean;
+  diagnosticsOpen: boolean;
+  onToggleDiagnostics: () => void;
   micActive: boolean;
   ttsEnabled: boolean;
   isSpeakingOrStreaming: boolean;
@@ -35,7 +49,16 @@ interface AvatarViewportProps {
   onToggleTts: () => void;
   onStopSpeaking: () => void;
   onExitFocusMode: () => void;
+  hidden?: boolean;
 }
+
+const VAD_SHORT_LABELS: Record<VoiceVadStatus, string> = {
+  idle: "Voice sẵn sàng",
+  listening: "Đang nghe",
+  speaking: "Đang nói...",
+  thinking: "Đang nghĩ...",
+  tts: "AI đang nói",
+};
 
 export function AvatarViewport({
   onMountContainer,
@@ -58,6 +81,8 @@ export function AvatarViewport({
   hudMode,
   showStageToolbar,
   focusMode,
+  diagnosticsOpen,
+  onToggleDiagnostics,
   micActive,
   ttsEnabled,
   isSpeakingOrStreaming,
@@ -65,9 +90,11 @@ export function AvatarViewport({
   onToggleTts,
   onStopSpeaking,
   onExitFocusMode,
+  hidden = false,
 }: AvatarViewportProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [stageMenuOpen, setStageMenuOpen] = useState(false);
 
   useEffect(() => {
     if (hostRef.current) {
@@ -83,86 +110,60 @@ export function AvatarViewport({
     event.target.value = "";
   };
 
+  const showCompanionBadge = hudMode !== "hidden";
+  const showFullDiagnostics = hudMode === "full" || diagnosticsOpen;
+
   return (
-    <section className={`stage-pane ${focusMode ? "focused" : ""}`}>
+    <section
+      className={`stage-pane ${focusMode ? "focused" : ""} ${hidden ? "stage-hidden" : ""
+        }`}
+      aria-hidden={hidden}
+    >
       <div ref={hostRef} className="stage-canvas-host" />
 
-      {hudMode === "full" && (
-        <div className="stage-hud">
-          <div className="hud-card">
-            <div className="hud-row">
-              <span className="hud-label">Assistant Mood</span>
-              <span className="hud-value">{emotionState.assistant_mood}</span>
-            </div>
-            <div className="hud-row">
-              <span className="hud-label">User Emotion</span>
-              <span className="hud-value">
-                {emotionState.user_emotion || emotionState.emotion} (
-                {Math.round((emotionState.emotion_intensity ?? 0) * 100)}%)
-              </span>
-            </div>
-            <div className="hud-row">
-              <span className="hud-label">Relationship</span>
-              <span className="hud-value">
-                {emotionState.relationship_tier} ({emotionState.affection_points}/
-                {affectionMax})
-              </span>
-            </div>
-            <div className="affection-bar-track">
-              <div
-                className="affection-bar-fill"
-                style={{
-                  width: `${Math.max(
-                    0,
-                    Math.min(
-                      100,
-                      ((emotionState.affection_points - affectionMin) /
-                        Math.max(1, affectionMax - affectionMin)) *
-                        100
-                    )
-                  )}%`,
-                }}
-              />
-            </div>
+      {showCompanionBadge && (
+        <div className="stage-overlay-top-left">
+          <div className="companion-pill">
+            <span
+              className={`mood-dot mood-${(
+                emotionState.assistant_mood || "neutral"
+              ).toLowerCase()}`}
+            />
+            <span className="companion-mood-text">
+              {emotionState.assistant_mood}
+            </span>
+            {voiceConnState === "connected" && (
+              <>
+                <span className="pill-divider" />
+                <span className="companion-voice-text">
+                  {VAD_SHORT_LABELS[vadStatus]}
+                </span>
+              </>
+            )}
+            <button
+              type="button"
+              className={`pill-icon-toggle ${showFullDiagnostics ? "active" : ""}`}
+              onClick={onToggleDiagnostics}
+              title="Bật/tắt bảng chẩn đoán chi tiết"
+              aria-label="Chẩn đoán chi tiết"
+            >
+              <IconActivity size={13} />
+            </button>
           </div>
 
-          <div className="hud-card">
-            <div className="hud-row">
-              <span className="hud-label">Animation</span>
-              <span className="hud-value">{activeAnimation || "Chưa phát"}</span>
-            </div>
-            <div className="hud-row">
-              <span className="hud-label">Facial Sync</span>
-              <span className="hud-value">
-                {expressionMode === "auto" ? "Tự động" : "Thủ công"}
-              </span>
-            </div>
-            <div className="hud-row">
-              <span className="hud-label">WebRTC Voice</span>
-              <span className="hud-value">
-                {voiceConnState === "connected" ? vadStatus : voiceConnState} (
-                {Math.round(mouthLevel * 100)}%)
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {hudMode === "minimal" && (
-        <div className="stage-hud">
-          <div className="hud-card">
-            <div className="hud-row">
-              <span className="hud-label">Mood</span>
-              <span className="hud-value">{emotionState.assistant_mood}</span>
-            </div>
-            <div className="hud-row">
-              <span className="hud-label">Mic / Voice</span>
-              <span className="hud-value">
-                {micActive ? "Mic Bật" : "Mic Tắt"} |{" "}
-                {voiceConnState === "connected" ? vadStatus : "Offline"}
-              </span>
-            </div>
-          </div>
+          {showFullDiagnostics && (
+            <DiagnosticsPopover
+              emotionState={emotionState}
+              activeAnimation={activeAnimation}
+              expressionMode={expressionMode}
+              affectionMin={affectionMin}
+              affectionMax={affectionMax}
+              voiceConnState={voiceConnState}
+              vadStatus={vadStatus}
+              mouthLevel={mouthLevel}
+              onClose={diagnosticsOpen ? onToggleDiagnostics : undefined}
+            />
+          )}
         </div>
       )}
 
@@ -170,25 +171,39 @@ export function AvatarViewport({
         <div className="focus-floating-bar">
           <button
             type="button"
-            className={`btn ${micActive ? "active" : ""}`}
+            className={`btn btn-icon-label ${micActive ? "active" : ""}`}
             onClick={onToggleMic}
+            title={micActive ? "Tắt Mic" : "Bật Mic"}
           >
-            {micActive ? "Tắt Mic" : "Bật Mic"}
+            {micActive ? <IconMic size={14} /> : <IconMicOff size={14} />}
+            <span>{micActive ? "Mic Bật" : "Mic"}</span>
           </button>
           <button
             type="button"
-            className={`btn ${ttsEnabled ? "active" : ""}`}
+            className={`btn btn-icon-label ${ttsEnabled ? "active" : ""}`}
             onClick={onToggleTts}
+            title={ttsEnabled ? "Tắt Loa TTS" : "Bật Loa TTS"}
           >
-            Loa: {ttsEnabled ? "Bật" : "Tắt"}
+            {ttsEnabled ? <IconVolume size={14} /> : <IconVolumeOff size={14} />}
+            <span>Loa</span>
           </button>
           {(isSpeakingOrStreaming || vadStatus === "tts") && (
-            <button type="button" className="btn danger" onClick={onStopSpeaking}>
-              Dừng nói
+            <button
+              type="button"
+              className="btn danger btn-icon-label"
+              onClick={onStopSpeaking}
+            >
+              <IconStop size={13} />
+              <span>Dừng</span>
             </button>
           )}
-          <button type="button" className="btn primary" onClick={onExitFocusMode}>
-            Mở bảng Chat
+          <button
+            type="button"
+            className="btn primary btn-icon-label"
+            onClick={onExitFocusMode}
+          >
+            <IconCollapse size={14} />
+            <span>Mở bảng Chat</span>
           </button>
         </div>
       )}
@@ -202,64 +217,77 @@ export function AvatarViewport({
       )}
 
       {showStageToolbar && (
-        <div className="stage-bottom-bar">
-          <div className="stage-group">
-            <select
-              className="select stage-model-select"
-              value={selectedModel}
-              onChange={(e) => {
-                const name = e.target.value;
-                onSelectModel(`/models/${encodeURIComponent(name)}`, name);
-              }}
-              title="Chọn VRM model"
-            >
-              {models.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+        <div className="stage-controls-anchor">
+          {stageMenuOpen && (
+            <div className="stage-quick-popover">
+              <div className="stage-popover-row">
+                <span className="muted-text">VRM Model</span>
+                <select
+                  className="select stage-model-select"
+                  value={selectedModel}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    onSelectModel(`/models/${encodeURIComponent(name)}`, name);
+                  }}
+                >
+                  {models.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".vrm"
+                  hidden
+                  onChange={handleFileChange}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Nạp .vrm
+                </button>
+              </div>
+            </div>
+          )}
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".vrm"
-              hidden
-              onChange={handleFileChange}
-            />
+          <div className="stage-compact-dock">
             <button
               type="button"
-              className="btn"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              Nạp .vrm
-            </button>
-          </div>
-
-          <div className="stage-group">
-            <button
-              type="button"
-              className="btn"
+              className="dock-btn"
               onClick={() => onSelectCameraPreset("full")}
             >
               Toàn thân
             </button>
             <button
               type="button"
-              className="btn"
+              className="dock-btn"
               onClick={() => onSelectCameraPreset("upper")}
             >
               Nửa trên
             </button>
             <button
               type="button"
-              className="btn"
+              className="dock-btn"
               onClick={() => onSelectCameraPreset("face")}
             >
               Cận mặt
             </button>
-            <button type="button" className="btn" onClick={onReturnIdle}>
-              Về Idle
+            <span className="dock-sep" />
+            <button type="button" className="dock-btn" onClick={onReturnIdle}>
+              Idle
+            </button>
+            <button
+              type="button"
+              className={`dock-btn ${stageMenuOpen ? "active" : ""}`}
+              onClick={() => setStageMenuOpen((prev) => !prev)}
+              title="Đổi VRM Model"
+            >
+              <IconSliders size={13} />
+              <span>Model</span>
             </button>
           </div>
         </div>

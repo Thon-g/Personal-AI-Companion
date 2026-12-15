@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 docs_for_agent/
+backend/src/agent/prompts/persona.txt
 
 # Node.js / Frontend
 node_modules/

@@ -3,6 +3,10 @@ from src.agent.graph import LangGraphAgentService
 from src.config.settings import BACKEND_DIR, Settings, settings
 from src.core.interfaces.agent import BaseAgentService
 from src.core.interfaces.animation import BaseAnimationCatalog
+from src.core.interfaces.chat_session import (
+    BaseChatMessageRepository,
+    BaseChatSessionRepository,
+)
 from src.core.interfaces.embeddings import BaseEmbeddingService
 from src.core.interfaces.judge import BaseJudgeService
 from src.core.interfaces.llm import BaseLLMService
@@ -22,10 +26,15 @@ from src.core.interfaces.speech import (
 )
 from src.core.services.emotion_policy import AnimationSelector, EmotionPolicy
 from src.core.use_cases.agent_use_case import AgentUseCase
+from src.core.use_cases.chat_session_use_case import ChatSessionUseCase
 from src.core.use_cases.chat_use_case import ChatUseCase
 from src.core.use_cases.knowledge_use_case import KnowledgeUseCase
 from src.infrastructure.assets.document_text_extractor import DocumentTextExtractor
 from src.infrastructure.assets.folder_animation_catalog import FolderAnimationCatalog
+from src.infrastructure.db.postgres_chat_session_repository import (
+    InMemoryChatSessionRepository,
+    PostgresChatSessionRepository,
+)
 from src.infrastructure.db.postgres_checkpointer import (
     InMemoryCheckpointerProvider,
     PostgresCheckpointerProvider,
@@ -95,6 +104,10 @@ class Container:
             "edge_tts": self._create_edge_tts_service,
         }
         self._voice_reference_catalog: BaseVoiceReferenceCatalog | None = None
+        self._chat_session_repository: (
+            PostgresChatSessionRepository | InMemoryChatSessionRepository | None
+        ) = None
+        self._chat_session_use_case: ChatSessionUseCase | None = None
         self._voice_manager: WebRTCVoiceManager | None = None
 
     @property
@@ -124,13 +137,19 @@ class Container:
                 tier_cold_max=self._config.affection_tier_cold_max,
                 tier_neutral_max=self._config.affection_tier_neutral_max,
                 tier_warm_max=self._config.affection_tier_warm_max,
-                neutral_score=self._config.affection_neutral_score,
-                positive_scale=self._config.affection_positive_scale,
-                positive_max_delta=self._config.affection_positive_max_delta,
-                negative_scale=self._config.affection_negative_scale,
-                negative_max_delta=self._config.affection_negative_max_delta,
-                angry_penalty_extra=self._config.affection_angry_penalty_extra,
-                annoyed_penalty_extra=self._config.affection_annoyed_penalty_extra,
+                attitude_confidence_threshold=self._config.affection_attitude_confidence_threshold,
+                friendly_delta=self._config.affection_friendly_delta,
+                warm_delta=self._config.affection_warm_delta,
+                rude_delta=self._config.affection_rude_delta,
+                hostile_delta=self._config.affection_hostile_delta,
+                positive_streak_step=self._config.affection_positive_streak_step,
+                positive_streak_bonus=self._config.affection_positive_streak_bonus,
+                positive_streak_max_delta=self._config.affection_positive_streak_max_delta,
+                negative_streak_step=self._config.affection_negative_streak_step,
+                negative_streak_bonus=self._config.affection_negative_streak_bonus,
+                negative_streak_max_delta=self._config.affection_negative_streak_max_delta,
+                negative_streak_decay=self._config.affection_negative_streak_decay,
+                neutral_resets_streak=self._config.affection_neutral_resets_streak,
             )
         return self._affection_config
 
@@ -346,6 +365,41 @@ class Container:
     def create_vad_service(self) -> BaseVADService:
         return SileroVADService()
 
+    def get_chat_session_repository(
+        self,
+    ) -> BaseChatSessionRepository | BaseChatMessageRepository:
+        if self._chat_session_repository is None:
+            if (
+                self._config.checkpointer_provider == "postgres"
+                or self._config.memory_enabled
+            ):
+                self._chat_session_repository = PostgresChatSessionRepository(
+                    db_manager=self.get_db_manager()
+                )
+            else:
+                self._chat_session_repository = InMemoryChatSessionRepository()
+        return self._chat_session_repository
+
+    async def _reset_thread_state(self, thread_id: str) -> None:
+        saver = self.get_checkpointer_provider().get_saver()
+        if saver is not None and hasattr(saver, "adelete_thread"):
+            await saver.adelete_thread(thread_id)
+        if self._config.memory_enabled:
+            await self.get_memory_repository().delete_memories_by_thread(thread_id)
+
+    def get_chat_session_use_case(self) -> ChatSessionUseCase:
+        if self._chat_session_use_case is None:
+            repo = self.get_chat_session_repository()
+            assert isinstance(repo, BaseChatSessionRepository)
+            assert isinstance(repo, BaseChatMessageRepository)
+            self._chat_session_use_case = ChatSessionUseCase(
+                session_repository=repo,
+                message_repository=repo,
+                reset_thread_fn=self._reset_thread_state,
+                initial_affection_points=self._config.affection_initial,
+            )
+        return self._chat_session_use_case
+
     def get_voice_manager(self) -> WebRTCVoiceManager:
         if self._voice_manager is None:
             self._voice_manager = WebRTCVoiceManager(
@@ -367,6 +421,7 @@ class Container:
                 tts_first_clause_chars=self._config.tts_first_clause_chars,
                 tts_min_sentence_chars=self._config.tts_min_sentence_chars,
                 tts_prebuffer_ms=self._config.tts_prebuffer_ms,
+                chat_session_use_case=self.get_chat_session_use_case(),
             )
         return self._voice_manager
 
@@ -462,6 +517,7 @@ class Container:
                 judge_provider=judge_provider,
             ),
             affection_config=self.get_affection_config(),
+            chat_session_use_case=self.get_chat_session_use_case(),
         )
 
     def get_knowledge_use_case(self) -> KnowledgeUseCase:
@@ -516,3 +572,7 @@ def get_voice_reference_catalog() -> BaseVoiceReferenceCatalog:
 
 def get_voice_manager() -> WebRTCVoiceManager:
     return container.get_voice_manager()
+
+
+def get_chat_session_use_case() -> ChatSessionUseCase:
+    return container.get_chat_session_use_case()

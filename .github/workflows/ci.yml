@@ -50,6 +50,7 @@ jobs:
       - name: Prepare test environment config
         run: |
           if [ ! -f .env ]; then cp .env.example .env; fi
+          if [ ! -f src/agent/prompts/persona.txt ]; then cp src/agent/prompts/persona.example.txt src/agent/prompts/persona.txt; fi
 
       - name: Verify clean logging (no print calls in backend/src)
         run: |

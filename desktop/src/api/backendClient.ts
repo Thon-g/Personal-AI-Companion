@@ -2,9 +2,12 @@ import type {
   AgentConfigResponse,
   AgentToolsResponse,
   ChatMessagePayload,
+  ChatSessionStatus,
+  ChatSessionSummary,
   EmotionUpdateData,
   KnowledgeDocument,
   KnowledgeSearchResult,
+  PaginatedChatMessages,
   ToolCallItem,
   ToolResultData,
   VoiceStatusResponse,
@@ -95,6 +98,95 @@ export class BackendClient {
     );
     if (!response.ok) {
       throw new Error(`Failed to reset thread (${response.status})`);
+    }
+  }
+
+  async listChatSessions(
+    status?: ChatSessionStatus,
+    limit = 50,
+    offset = 0
+  ): Promise<ChatSessionSummary[]> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (status) {
+      params.set("status", status);
+    }
+    const response = await fetch(
+      this.apiUrl(`/api/chat/sessions?${params.toString()}`)
+    );
+    if (!response.ok) {
+      throw new Error(`Failed to list chat sessions (${response.status})`);
+    }
+    return (await response.json()) as ChatSessionSummary[];
+  }
+
+  async createChatSession(title?: string): Promise<ChatSessionSummary> {
+    const bodyPayload: Record<string, unknown> = {};
+    if (title && title.trim()) {
+      bodyPayload.title = title.trim();
+    }
+    const response = await fetch(this.apiUrl("/api/chat/sessions"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(detail || `Failed to create chat session (${response.status})`);
+    }
+    return (await response.json()) as ChatSessionSummary;
+  }
+
+  async updateChatSession(
+    sessionId: string,
+    patch: { title?: string; status?: ChatSessionStatus }
+  ): Promise<ChatSessionSummary> {
+    const response = await fetch(
+      this.apiUrl(`/api/chat/sessions/${encodeURIComponent(sessionId)}`),
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }
+    );
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(detail || `Failed to update chat session (${response.status})`);
+    }
+    return (await response.json()) as ChatSessionSummary;
+  }
+
+  async getChatSessionMessages(
+    sessionId: string,
+    page = 1,
+    limit = 30
+  ): Promise<PaginatedChatMessages> {
+    const params = new URLSearchParams({
+      page: String(page),
+      limit: String(limit),
+    });
+    const response = await fetch(
+      this.apiUrl(
+        `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?${params.toString()}`
+      )
+    );
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(detail || `Failed to load session history (${response.status})`);
+    }
+    return (await response.json()) as PaginatedChatMessages;
+  }
+
+  async deleteChatSession(sessionId: string): Promise<void> {
+    const response = await fetch(
+      this.apiUrl(`/api/chat/sessions/${encodeURIComponent(sessionId)}`),
+      { method: "DELETE" }
+    );
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(detail || `Failed to delete chat session (${response.status})`);
     }
   }
 

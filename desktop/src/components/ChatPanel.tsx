@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  IconHistory,
+  IconMic,
+  IconMicOff,
+  IconPhoneCall,
+  IconPlus,
+  IconSend,
+  IconStop,
+  IconVolume,
+  IconVolumeOff,
+} from "./Icons";
+import { SessionListDrawer } from "./SessionListDrawer";
 import type {
-  ProviderOption,
+  ChatSessionSummary,
   UIMessage,
   VoiceConnectionState,
   VoiceVadStatus,
@@ -8,15 +20,22 @@ import type {
 
 interface ChatPanelProps {
   messages: UIMessage[];
-  threadId: string;
-  onChangeThreadId: (threadId: string) => void;
-  onResetThread: () => void;
+  sessions: ChatSessionSummary[];
+  activeSessionId: string;
+  sessionsLoading: boolean;
+  historyLoading: boolean;
+  hasMoreHistory: boolean;
+  historyTotalCount: number;
+  draft: string;
+  onChangeDraft: (value: string) => void;
+  onSelectSession: (sessionId: string) => void;
+  onCreateSession: () => void;
+  onRenameSession: (sessionId: string, title: string) => Promise<void>;
+  onDeleteSession: (sessionId: string) => Promise<void>;
+  onLoadOlderMessages: () => void;
   onSendMessage: (content: string) => void;
   onStopStreaming: () => void;
   isStreaming: boolean;
-  providers: ProviderOption[];
-  selectedProvider: string;
-  onSelectProvider: (provider: string) => void;
   errorBanner: string | null;
   voiceConnState: VoiceConnectionState;
   micActive: boolean;
@@ -37,20 +56,27 @@ const VAD_LABELS: Record<VoiceVadStatus, string> = {
   listening: "Đang nghe",
   speaking: "Đang nói...",
   thinking: "Đang xử lý...",
-  tts: "Sora đang nói",
+  tts: "AI đang nói",
 };
 
 export function ChatPanel({
   messages,
-  threadId,
-  onChangeThreadId,
-  onResetThread,
+  sessions,
+  activeSessionId,
+  sessionsLoading,
+  historyLoading,
+  hasMoreHistory,
+  historyTotalCount,
+  draft,
+  onChangeDraft,
+  onSelectSession,
+  onCreateSession,
+  onRenameSession,
+  onDeleteSession,
+  onLoadOlderMessages,
   onSendMessage,
   onStopStreaming,
   isStreaming,
-  providers,
-  selectedProvider,
-  onSelectProvider,
   errorBanner,
   voiceConnState,
   micActive,
@@ -65,23 +91,26 @@ export function ChatPanel({
   onToggleTts,
   onToggleBargeIn,
 }: ChatPanelProps) {
-  const [draft, setDraft] = useState("");
-  const [threadDraft, setThreadDraft] = useState(threadId);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastTailKeyRef = useRef("");
 
   useEffect(() => {
-    setThreadDraft(threadId);
-  }, [threadId]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const last = messages[messages.length - 1];
+    const nextKey = last ? `${last.id}:${last.content.length}` : "";
+    if (nextKey && nextKey !== lastTailKeyRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+    lastTailKeyRef.current = nextKey;
   }, [messages]);
+
+  const activeSummary = sessions.find((s) => s.session_id === activeSessionId);
 
   const handleSubmit = () => {
     const clean = draft.trim();
-    if (!clean || isStreaming) return;
+    if (!clean || (isStreaming && voiceConnState !== "connected")) return;
     onSendMessage(clean);
-    setDraft("");
+    onChangeDraft("");
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -91,130 +120,121 @@ export function ChatPanel({
     }
   };
 
+  const showActiveVoiceStrip =
+    voiceConnState === "connected" ||
+    voiceConnState === "connecting" ||
+    voiceConnState === "error";
+
   return (
     <div className="panel-body">
       {showChatMetaToolbar && (
-        <div className="chat-toolbar">
-          <div className="stage-group">
-            <span className="muted-text">Thread:</span>
-            <input
-              className="input thread-input"
-              value={threadDraft}
-              onChange={(e) => setThreadDraft(e.target.value)}
-              onBlur={() => {
-                const clean = threadDraft.trim();
-                if (clean && clean !== threadId) {
-                  onChangeThreadId(clean);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  const clean = threadDraft.trim();
-                  if (clean) onChangeThreadId(clean);
-                }
-              }}
-            />
+        <div className="chat-header">
+          <div className="chat-session-controls">
+            <select
+              className="select session-select"
+              value={activeSessionId}
+              onChange={(e) => onSelectSession(e.target.value)}
+              disabled={isStreaming || sessionsLoading}
+              title={activeSummary?.title ?? activeSessionId}
+              aria-label="Chọn phiên trò chuyện"
+            >
+              {!activeSummary && (
+                <option value={activeSessionId}>
+                  {activeSessionId === "default"
+                    ? "Phiên mặc định"
+                    : `Phiên ${activeSessionId.slice(0, 8)}`}
+                </option>
+              )}
+              {sessions.map((sess) => (
+                <option key={sess.session_id} value={sess.session_id}>
+                  {sess.title} ({sess.message_count})
+                </option>
+              ))}
+            </select>
+
             <button
               type="button"
-              className="btn danger"
-              onClick={onResetThread}
-              disabled={isStreaming}
+              className={`btn btn-icon-label ${drawerOpen ? "active" : ""}`}
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              title="Quản lý danh sách phiên trò chuyện"
             >
-              Reset Thread
+              <IconHistory size={14} />
+              <span>Phiên ({sessions.length})</span>
             </button>
-          </div>
 
-          <div className="stage-group">
-            <span className="muted-text">Provider:</span>
-            <select
-              className="select"
-              value={selectedProvider}
-              onChange={(e) => onSelectProvider(e.target.value)}
+            <button
+              type="button"
+              className="btn primary btn-icon-label"
+              onClick={onCreateSession}
               disabled={isStreaming}
+              title="Tạo cuộc trò chuyện mới"
             >
-              {providers.length === 0 ? (
-                <>
-                  <option value="gemini">gemini</option>
-                  <option value="ollama">ollama</option>
-                </>
-              ) : (
-                providers.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.id} ({opt.model})
-                  </option>
-                ))
-              )}
-            </select>
+              <IconPlus size={14} />
+              <span>Mới</span>
+            </button>
           </div>
         </div>
       )}
 
-      <div className="voice-bar">
-        <div className="stage-group">
-          <button
-            type="button"
-            className={`btn ${micActive ? "active" : ""}`}
-            onClick={onToggleMic}
-            title="Bật/tắt Micro WebRTC kèm chống vọng AEC và Silero VAD"
-          >
-            {micActive ? "Tắt Mic" : "Bật Mic"}
-          </button>
-          {showVoiceControlsBar && (
-            <>
-              <button
-                type="button"
-                className={`btn ${voiceConnState === "connected" ? "active" : ""}`}
-                onClick={onToggleVoiceConnection}
-                disabled={voiceConnState === "connecting"}
-              >
-                {voiceConnState === "connecting"
-                  ? "Đang kết nối..."
-                  : voiceConnState === "connected"
-                  ? "Ngắt Voice"
-                  : "Kết nối Voice"}
-              </button>
-              <button
-                type="button"
-                className={`btn ${ttsEnabled ? "active" : ""}`}
-                onClick={onToggleTts}
-              >
-                Loa TTS: {ttsEnabled ? "Bật" : "Tắt"}
-              </button>
-              <button
-                type="button"
-                className={`btn ${bargeInEnabled ? "active" : ""}`}
-                onClick={onToggleBargeIn}
-              >
-                Ngắt lời: {bargeInEnabled ? "Bật" : "Tắt"}
-              </button>
-            </>
-          )}
-        </div>
-        <span className="status-pill">
-          <span
-            className={`status-dot ${
-              voiceConnState === "connected" ? "online" : "offline"
-            }`}
-          />
-          {voiceConnState === "connected"
-            ? VAD_LABELS[vadStatus]
-            : "Voice Offline"}
-        </span>
-      </div>
+      {showChatMetaToolbar && drawerOpen && (
+        <SessionListDrawer
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          loading={sessionsLoading}
+          disabled={isStreaming}
+          onSelectSession={(sid) => {
+            onSelectSession(sid);
+            setDrawerOpen(false);
+          }}
+          onCreateSession={() => {
+            onCreateSession();
+            setDrawerOpen(false);
+          }}
+          onRenameSession={onRenameSession}
+          onDeleteSession={onDeleteSession}
+          onClose={() => setDrawerOpen(false)}
+        />
+      )}
 
       <div className="chat-messages">
-        {messages.length === 0 && (
+        {hasMoreHistory && (
+          <div className="history-load-more-row">
+            <button
+              type="button"
+              className="btn"
+              onClick={onLoadOlderMessages}
+              disabled={historyLoading}
+            >
+              {historyLoading
+                ? "Đang tải..."
+                : `Tải thêm tin nhắn cũ (${Math.max(
+                  0,
+                  historyTotalCount - messages.length
+                )} còn lại)`}
+            </button>
+          </div>
+        )}
+
+        {historyLoading && messages.length === 0 && (
+          <div className="chat-empty">Đang tải lịch sử hội thoại...</div>
+        )}
+
+        {!historyLoading && messages.length === 0 && (
           <div className="chat-empty">
-            Bắt đầu trò chuyện với Sora bằng tiếng Việt hoặc tiếng Anh. Cảm xúc,
-            biểu cảm khuôn mặt, animation 3D và MCP tools sẽ phản ứng trực tiếp theo từng lượt chat.
+            <div className="chat-empty-title">Bắt đầu trò chuyện với AI</div>
+            <p className="chat-empty-desc">
+              Nhắn tin hoặc bật Micro để giao tiếp giọng nói trực tiếp. Biểu cảm,
+              chuyển động 3D và công cụ hỗ trợ sẽ tự động đồng bộ theo ngữ cảnh.
+            </p>
           </div>
         )}
 
         {messages.map((msg) => (
           <div key={msg.id} className={`msg-row ${msg.role}`}>
             <div className="msg-meta">
-              {msg.role === "user" ? "Bạn" : "Sora"}
-              {msg.streaming ? " (đang trả lời...)" : ""}
+              {msg.role === "user" ? "Bạn" : "AI"}
+              {msg.source === "voice" ? " · Voice" : ""}
+              {msg.streaming ? " · Đang trả lời..." : ""}
             </div>
             <div className="msg-bubble">
               {msg.content || (msg.streaming ? "..." : "")}
@@ -223,7 +243,7 @@ export function ChatPanel({
               <div className="tool-trace-list">
                 {msg.toolsUsed?.map((tc, index) => (
                   <span key={`${msg.id}-tc-${index}`} className="tool-pill">
-                    tool: {tc.name}
+                    {tc.name}
                   </span>
                 ))}
                 {msg.toolResults?.map((tr, index) => (
@@ -239,10 +259,11 @@ export function ChatPanel({
             ) : null}
           </div>
         ))}
+
         {partialTranscript && (
           <div className="msg-row user">
-            <div className="msg-meta">Bạn (đang nhận dạng...)</div>
-            <div className="msg-bubble" style={{ opacity: 0.78 }}>
+            <div className="msg-meta">Bạn · Đang nhận dạng...</div>
+            <div className="msg-bubble msg-bubble-pending">
               {partialTranscript}
             </div>
           </div>
@@ -250,42 +271,106 @@ export function ChatPanel({
         <div ref={bottomRef} />
       </div>
 
-      {errorBanner && (
-        <div
-          style={{
-            padding: "8px 16px",
-            background: "rgba(248, 113, 113, 0.12)",
-            color: "#fca5a5",
-            fontSize: 12,
-            borderTop: "1px solid rgba(248, 113, 113, 0.3)",
-          }}
-        >
-          {errorBanner}
-        </div>
-      )}
+      {errorBanner && <div className="chat-error-banner">{errorBanner}</div>}
 
       <div className="chat-composer">
+        {showActiveVoiceStrip && (
+          <div className="voice-inline-strip">
+            <span className="voice-inline-status">
+              <span
+                className={`status-dot ${voiceConnState === "connected" ? "online" : "offline"
+                  }`}
+              />
+              {voiceConnState === "connected"
+                ? VAD_LABELS[vadStatus]
+                : voiceConnState === "connecting"
+                  ? "Đang kết nối Voice..."
+                  : "Lỗi kết nối Voice"}
+            </span>
+            {showVoiceControlsBar && (
+              <div className="voice-inline-actions">
+                <button
+                  type="button"
+                  className={`btn-xs ${ttsEnabled ? "active" : ""}`}
+                  onClick={onToggleTts}
+                  title="Bật/tắt âm thanh TTS"
+                >
+                  {ttsEnabled ? <IconVolume size={12} /> : <IconVolumeOff size={12} />}
+                  <span>Loa</span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn-xs ${bargeInEnabled ? "active" : ""}`}
+                  onClick={onToggleBargeIn}
+                  title="Cho phép ngắt lời khi đang nói"
+                >
+                  Ngắt lời: {bargeInEnabled ? "Bật" : "Tắt"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="chat-input-row">
+          <div className="composer-voice-cluster">
+            <button
+              type="button"
+              className={`btn-circle ${micActive ? "active-pulse" : ""}`}
+              onClick={onToggleMic}
+              title={micActive ? "Tắt Micro" : "Bật Micro nói chuyện"}
+              aria-label={micActive ? "Tắt Micro" : "Bật Micro"}
+            >
+              {micActive ? <IconMic size={16} /> : <IconMicOff size={16} />}
+            </button>
+            <button
+              type="button"
+              className={`btn-circle ${voiceConnState === "connected" ? "active" : ""
+                }`}
+              onClick={onToggleVoiceConnection}
+              disabled={voiceConnState === "connecting"}
+              title={
+                voiceConnState === "connected"
+                  ? "Ngắt chế độ Voice thời gian thực"
+                  : "Kết nối chế độ Voice thời gian thực"
+              }
+              aria-label="Chế độ Voice thời gian thực"
+            >
+              <IconPhoneCall size={15} />
+            </button>
+          </div>
+
           <textarea
             className="chat-textarea"
-            placeholder="Nhập tin nhắn cho Sora... (Enter để gửi, Shift+Enter xuống dòng)"
+            rows={1}
+            placeholder="Nhắn tin..."
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onChangeDraft(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isStreaming && voiceConnState !== "connected"}
           />
+
           {isStreaming || vadStatus === "tts" ? (
-            <button type="button" className="btn danger" onClick={onStopStreaming}>
-              {vadStatus === "tts" ? "Dừng nói" : "Dừng"}
+            <button
+              type="button"
+              className="btn danger composer-send-btn"
+              onClick={onStopStreaming}
+              title={vadStatus === "tts" ? "Dừng nói" : "Dừng phản hồi"}
+              aria-label={vadStatus === "tts" ? "Dừng nói" : "Dừng phản hồi"}
+            >
+              <IconStop size={14} />
+              <span className="hide-on-xs">Dừng</span>
             </button>
           ) : (
             <button
               type="button"
-              className="btn primary"
+              className="btn primary composer-send-btn"
               onClick={handleSubmit}
               disabled={!draft.trim()}
+              title="Gửi tin nhắn"
+              aria-label="Gửi tin nhắn"
             >
-              Gửi
+              <IconSend size={14} />
+              <span className="hide-on-xs">Gửi</span>
             </button>
           )}
         </div>
