@@ -10,16 +10,20 @@ import { LOCAL_VRM_MODELS } from "virtual:local-models";
 import { backendClient } from "./api/backendClient";
 import { VrmSceneManager, type CameraPreset } from "./avatar/vrmSceneManager";
 import { AvatarViewport } from "./components/AvatarViewport";
+import { CharacterPanel } from "./components/CharacterPanel";
 import { ChatPanel } from "./components/ChatPanel";
-import { ExpressionInspector } from "./components/ExpressionInspector";
 import { KnowledgePanel } from "./components/KnowledgePanel";
-import { SystemDrawer } from "./components/SystemDrawer";
+import { SettingsModal } from "./components/SettingsModal";
+import { ToolsPanel } from "./components/ToolsPanel";
+import { TopBar } from "./components/TopBar";
 import { AudioLipSyncEngine } from "./voice/audioLipSync";
 import { WebRTCVoiceClient } from "./voice/webrtcVoiceClient";
 import type {
   AgentConfigResponse,
   AgentToolsResponse,
+  AppSection,
   ChatSessionSummary,
+  CompactViewPane,
   EmotionUpdateData,
   ExpressionControlMode,
   ExpressionStateSnapshot,
@@ -31,12 +35,15 @@ import type {
   VoiceVadStatus,
 } from "./types/assistant";
 
-type RightTab = "chat" | "expressions" | "knowledge" | "system";
-
 const INITIAL_EMOTION: EmotionUpdateData = {
   emotion: "neutral",
   user_emotion: "neutral",
+  user_attitude: "neutral",
+  attitude_target: "unclear",
+  intent: "chat",
+  attitude_confidence: 0,
   assistant_mood: "neutral",
+  facial_expression: "neutral",
   emotion_intensity: 0.5,
   affection_delta: 0,
   affection_points: 50,
@@ -60,7 +67,7 @@ function pickDefaultModel(models: string[]): string {
   return models[0] ?? "assistant.vrm";
 }
 
-const UI_SETTINGS_STORAGE_KEY = "sora_desktop_ui_settings_v1";
+const UI_SETTINGS_STORAGE_KEY = "sora_desktop_ui_settings_v2";
 const ACTIVE_SESSION_STORAGE_KEY = "sora_desktop_active_session_v1";
 const HISTORY_PAGE_SIZE = 30;
 
@@ -84,9 +91,9 @@ function saveStoredActiveSessionId(sessionId: string): void {
 }
 
 function inferRelationshipTier(affectionPoints: number): string {
-  if (affectionPoints <= 25) return "cold";
-  if (affectionPoints <= 50) return "neutral";
-  if (affectionPoints <= 75) return "warm";
+  if (affectionPoints < 25) return "cold";
+  if (affectionPoints < 50) return "neutral";
+  if (affectionPoints < 75) return "warm";
   return "close";
 }
 
@@ -115,19 +122,21 @@ function mapStoredToUiMessage(msg: StoredChatMessage): UIMessage {
 }
 
 const DEFAULT_UI_SETTINGS: UIDisplaySettings = {
-  hudMode: "full",
+  hudMode: "minimal",
   showStageToolbar: true,
   showChatMetaToolbar: true,
   showVoiceControlsBar: true,
   focusMode: false,
-  rightPaneWidth: 460,
+  rightPaneWidth: 440,
+  language: "vi",
+  compactPane: "split",
 };
 
 function clampRightPaneWidth(width: number): number {
   const maxWidth =
     typeof window !== "undefined"
-      ? Math.max(360, Math.min(760, window.innerWidth - 340))
-      : 760;
+      ? Math.max(340, Math.min(720, window.innerWidth - 320))
+      : 720;
   return Math.max(320, Math.min(maxWidth, Math.round(width)));
 }
 
@@ -140,9 +149,15 @@ function loadUiSettings(): UIDisplaySettings {
     if (!raw) return DEFAULT_UI_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<UIDisplaySettings>;
     const hudMode =
-      parsed.hudMode === "minimal" || parsed.hudMode === "hidden"
+      parsed.hudMode === "full" ||
+      parsed.hudMode === "minimal" ||
+      parsed.hudMode === "hidden"
         ? parsed.hudMode
-        : "full";
+        : "minimal";
+    const compactPane: CompactViewPane =
+      parsed.compactPane === "avatar" || parsed.compactPane === "panel"
+        ? parsed.compactPane
+        : "split";
     return {
       hudMode,
       showStageToolbar: parsed.showStageToolbar ?? true,
@@ -150,8 +165,10 @@ function loadUiSettings(): UIDisplaySettings {
       showVoiceControlsBar: parsed.showVoiceControlsBar ?? true,
       focusMode: Boolean(parsed.focusMode),
       rightPaneWidth: clampRightPaneWidth(
-        typeof parsed.rightPaneWidth === "number" ? parsed.rightPaneWidth : 460
+        typeof parsed.rightPaneWidth === "number" ? parsed.rightPaneWidth : 440
       ),
+      language: parsed.language === "en" ? "en" : "vi",
+      compactPane,
     };
   } catch {
     return DEFAULT_UI_SETTINGS;
@@ -159,14 +176,23 @@ function loadUiSettings(): UIDisplaySettings {
 }
 
 export function App() {
-  const [rightTab, setRightTab] = useState<RightTab>("chat");
+  const [activeSection, setActiveSection] = useState<AppSection>("chat");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+
   const [backendOnline, setBackendOnline] = useState(false);
   const [backendUrl, setBackendUrl] = useState(backendClient.getBaseUrl());
   const [config, setConfig] = useState<AgentConfigResponse | null>(null);
-  const [toolsOverview, setToolsOverview] = useState<AgentToolsResponse | null>(null);
-  const [voiceStatus, setVoiceStatus] = useState<VoiceStatusResponse | null>(null);
+  const [toolsOverview, setToolsOverview] = useState<AgentToolsResponse | null>(
+    null
+  );
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatusResponse | null>(
+    null
+  );
   const [selectedProvider, setSelectedProvider] = useState("gemini");
-  const [threadId, setThreadId] = useState<string>(() => loadStoredActiveSessionId());
+  const [threadId, setThreadId] = useState<string>(() =>
+    loadStoredActiveSessionId()
+  );
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -176,6 +202,7 @@ export function App() {
   const [affectionOverride, setAffectionOverride] = useState("");
 
   const [messages, setMessages] = useState<UIMessage[]>([]);
+  const [chatDraft, setChatDraft] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
@@ -187,8 +214,13 @@ export function App() {
   const [vadStatus, setVadStatus] = useState<VoiceVadStatus>("idle");
   const [partialTranscript, setPartialTranscript] = useState("");
   const [mouthLevel, setMouthLevel] = useState(0);
-  const [uiSettings, setUiSettings] = useState<UIDisplaySettings>(() => loadUiSettings());
+  const [uiSettings, setUiSettings] = useState<UIDisplaySettings>(() =>
+    loadUiSettings()
+  );
   const [isResizingPane, setIsResizingPane] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 960 : false
+  );
 
   const [models] = useState<string[]>(LOCAL_VRM_MODELS);
   const [selectedModel, setSelectedModel] = useState<string>(() =>
@@ -196,18 +228,20 @@ export function App() {
   );
   const [loadingModel, setLoadingModel] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [emotionState, setEmotionState] = useState<EmotionUpdateData>(INITIAL_EMOTION);
+  const [emotionState, setEmotionState] =
+    useState<EmotionUpdateData>(INITIAL_EMOTION);
   const [activeAnimation, setActiveAnimation] = useState("NEU/Idle.fbx");
-  const [expressionSnapshot, setExpressionSnapshot] = useState<ExpressionStateSnapshot>(
-    INITIAL_EXPRESSION_SNAPSHOT
-  );
+  const [expressionSnapshot, setExpressionSnapshot] =
+    useState<ExpressionStateSnapshot>(INITIAL_EXPRESSION_SNAPSHOT);
 
   const [canvasHost, setCanvasHost] = useState<HTMLDivElement | null>(null);
   const sceneManagerRef = useRef<VrmSceneManager | null>(null);
   const lipSyncRef = useRef<AudioLipSyncEngine | null>(null);
   const voiceClientRef = useRef<WebRTCVoiceClient | null>(null);
   const voiceTurnMsgMapRef = useRef<Map<number, string>>(new Map());
-  const pendingVoiceMsgRef = useRef<{ msgId: string; afterGenId: number } | null>(null);
+  const pendingVoiceMsgRef = useRef<{ msgId: string; afterGenId: number } | null>(
+    null
+  );
   const latestGenIdRef = useRef(0);
   const ttsActiveTurnRef = useRef(false);
   const customBlobUrlRef = useRef<string | null>(null);
@@ -215,13 +249,27 @@ export function App() {
   const initialHydratedRef = useRef(false);
   const refreshSessionsRef = useRef<() => Promise<void>>(async () => {});
 
+  useEffect(() => {
+    const handleResize = () => {
+      setIsCompactViewport(window.innerWidth <= 960);
+      setUiSettings((prev) => ({
+        ...prev,
+        rightPaneWidth: clampRightPaneWidth(prev.rightPaneWidth),
+      }));
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
   const buildVoiceConfig = useCallback(() => {
     const parsedAffection =
       affectionOverride.trim() !== "" ? Number(affectionOverride) : undefined;
     return {
       threadId,
       provider: selectedProvider,
-      affectionPoints: Number.isFinite(parsedAffection) ? parsedAffection : undefined,
+      affectionPoints: Number.isFinite(parsedAffection)
+        ? parsedAffection
+        : undefined,
       ttsEnabled,
       bargeInEnabled,
     };
@@ -272,7 +320,8 @@ export function App() {
             relationshipTier: meta.relationship_tier || "neutral",
           });
         } else {
-          const pts = knownSummary?.affection_points ?? INITIAL_EMOTION.affection_points;
+          const pts =
+            knownSummary?.affection_points ?? INITIAL_EMOTION.affection_points;
           const mood = knownSummary?.last_mood || "neutral";
           const tier = inferRelationshipTier(pts);
           setEmotionState({
@@ -392,7 +441,9 @@ export function App() {
         setSelectedModel(initialModel);
       })
       .catch((err) => {
-        setLoadError(err instanceof Error ? err.message : "Không thể tải VRM model");
+        setLoadError(
+          err instanceof Error ? err.message : "Không thể tải VRM model"
+        );
       })
       .finally(() => setLoadingModel(false));
 
@@ -651,7 +702,9 @@ export function App() {
       setIsResizingPane(true);
 
       const handleMove = (moveEvent: PointerEvent) => {
-        const nextWidth = clampRightPaneWidth(window.innerWidth - moveEvent.clientX);
+        const nextWidth = clampRightPaneWidth(
+          window.innerWidth - moveEvent.clientX
+        );
         setUiSettings((prev) => ({ ...prev, rightPaneWidth: nextWidth }));
       };
 
@@ -676,7 +729,9 @@ export function App() {
       await manager.loadVrm(url);
       setSelectedModel(label);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Không thể tải VRM model");
+      setLoadError(
+        err instanceof Error ? err.message : "Không thể tải VRM model"
+      );
     } finally {
       setLoadingModel(false);
     }
@@ -830,13 +885,17 @@ export function App() {
         );
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
-          setChatError(err instanceof Error ? err.message : "Lỗi kết nối stream");
+          setChatError(
+            err instanceof Error ? err.message : "Lỗi kết nối stream"
+          );
         }
       } finally {
         abortControllerRef.current = null;
         setIsStreaming(false);
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantMsgId ? { ...m, streaming: false } : m))
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, streaming: false } : m
+          )
         );
       }
     },
@@ -949,12 +1008,16 @@ export function App() {
     async (sessionId: string, title: string) => {
       setChatError(null);
       try {
-        const updated = await backendClient.updateChatSession(sessionId, { title });
+        const updated = await backendClient.updateChatSession(sessionId, {
+          title,
+        });
         setSessions((prev) =>
           prev.map((s) => (s.session_id === sessionId ? updated : s))
         );
       } catch (err) {
-        setChatError(err instanceof Error ? err.message : "Đổi tên phiên thất bại");
+        setChatError(
+          err instanceof Error ? err.message : "Đổi tên phiên thất bại"
+        );
       }
     },
     []
@@ -1034,81 +1097,93 @@ export function App() {
     [refreshSystem, voiceConnState]
   );
 
+  const handleSelectSection = useCallback(
+    (section: AppSection) => {
+      setActiveSection(section);
+      if (uiSettings.focusMode) {
+        updateUiSettings({ focusMode: false });
+      }
+    },
+    [uiSettings.focusMode, updateUiSettings]
+  );
+
+  const availableModels = models.includes(selectedModel)
+    ? models
+    : [selectedModel, ...models];
+
+  const compactPane = uiSettings.compactPane ?? "split";
+  const hideStageInCompactMode =
+    isCompactViewport &&
+    !uiSettings.focusMode &&
+    (activeSection === "knowledge" ||
+      activeSection === "tools" ||
+      compactPane === "panel");
+
+  const workspaceClassNames = [
+    "workspace",
+    uiSettings.focusMode ? "focus-mode" : "",
+    isCompactViewport &&
+    !uiSettings.focusMode &&
+    (activeSection === "chat" || activeSection === "character") &&
+    compactPane === "avatar"
+      ? "compact-avatar-only"
+      : "",
+    hideStageInCompactMode ? "compact-panel-only" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-left">
-          <span className="brand-title">Sora AI Assistant 3D Desktop</span>
-          <span className="status-pill">
-            <span className={`status-dot ${backendOnline ? "online" : "offline"}`} />
-            {backendOnline ? "Backend Connected" : "Backend Offline"}
-          </span>
-          {config && (
-            <span className="status-pill topbar-model-pill">
-              {selectedProvider}: {config.providers.find((p) => p.id === selectedProvider)?.model ?? config.active_model}
+      <TopBar
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        backendOnline={backendOnline}
+        focusMode={uiSettings.focusMode}
+        onToggleFocusMode={() =>
+          updateUiSettings({ focusMode: !uiSettings.focusMode })
+        }
+        diagnosticsOpen={diagnosticsOpen}
+        onToggleDiagnostics={() => setDiagnosticsOpen((prev) => !prev)}
+        settingsOpen={settingsOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
+        emotionState={emotionState}
+      />
+
+      {!uiSettings.focusMode &&
+        (activeSection === "chat" || activeSection === "character") && (
+          <div className="compact-switcher-bar">
+            <span className="muted-text">
+              {activeSection === "chat" ? "Bố cục hiển thị" : "Xem trước Character"}
             </span>
-          )}
-        </div>
-
-        <div className="topbar-right">
-          <button
-            type="button"
-            className={`btn ${uiSettings.focusMode ? "active" : ""}`}
-            onClick={() =>
-              updateUiSettings({ focusMode: !uiSettings.focusMode })
-            }
-            title="Phóng to khung nhân vật 3D và ẩn bảng điều khiển phải"
-          >
-            {uiSettings.focusMode ? "Hiện bảng Chat" : "Focus 3D"}
-          </button>
-
-          <nav className="nav-tabs">
-            <button
-              type="button"
-              className={`nav-tab ${rightTab === "chat" ? "active" : ""}`}
-              onClick={() => {
-                setRightTab("chat");
-                if (uiSettings.focusMode) updateUiSettings({ focusMode: false });
-              }}
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${rightTab === "expressions" ? "active" : ""}`}
-              onClick={() => {
-                setRightTab("expressions");
-                if (uiSettings.focusMode) updateUiSettings({ focusMode: false });
-              }}
-            >
-              Biểu cảm khuôn mặt
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${rightTab === "knowledge" ? "active" : ""}`}
-              onClick={() => {
-                setRightTab("knowledge");
-                if (uiSettings.focusMode) updateUiSettings({ focusMode: false });
-              }}
-            >
-              Tài liệu RAG
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${rightTab === "system" ? "active" : ""}`}
-              onClick={() => {
-                setRightTab("system");
-                if (uiSettings.focusMode) updateUiSettings({ focusMode: false });
-              }}
-            >
-              Animation & MCP
-            </button>
-          </nav>
-        </div>
-      </header>
+            <div className="segmented-control">
+              <button
+                type="button"
+                className={`seg-btn ${compactPane === "split" ? "active" : ""}`}
+                onClick={() => updateUiSettings({ compactPane: "split" })}
+              >
+                Chia đôi
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${compactPane === "avatar" ? "active" : ""}`}
+                onClick={() => updateUiSettings({ compactPane: "avatar" })}
+              >
+                Avatar 3D
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${compactPane === "panel" ? "active" : ""}`}
+                onClick={() => updateUiSettings({ compactPane: "panel" })}
+              >
+                {activeSection === "chat" ? "Chat" : "Bảng chỉnh"}
+              </button>
+            </div>
+          </div>
+        )}
 
       <main
-        className={`workspace ${uiSettings.focusMode ? "focus-mode" : ""}`}
+        className={workspaceClassNames}
         style={
           !uiSettings.focusMode
             ? ({
@@ -1119,7 +1194,7 @@ export function App() {
       >
         <AvatarViewport
           onMountContainer={setCanvasHost}
-          models={models.includes(selectedModel) ? models : [selectedModel, ...models]}
+          models={availableModels}
           selectedModel={selectedModel}
           onSelectModel={(url, label) => void handleLoadModel(url, label)}
           onUploadCustomVrm={handleUploadCustomVrm}
@@ -1143,6 +1218,8 @@ export function App() {
           hudMode={uiSettings.hudMode}
           showStageToolbar={uiSettings.showStageToolbar}
           focusMode={uiSettings.focusMode}
+          diagnosticsOpen={diagnosticsOpen}
+          onToggleDiagnostics={() => setDiagnosticsOpen((prev) => !prev)}
           micActive={micActive}
           ttsEnabled={ttsEnabled}
           isSpeakingOrStreaming={isStreaming}
@@ -1150,6 +1227,7 @@ export function App() {
           onToggleTts={() => setTtsEnabled((prev) => !prev)}
           onStopSpeaking={handleStopSpeakingOrStreaming}
           onExitFocusMode={() => updateUiSettings({ focusMode: false })}
+          hidden={hideStageInCompactMode}
         />
 
         {!uiSettings.focusMode && (
@@ -1157,12 +1235,12 @@ export function App() {
             <div
               className={`workspace-splitter ${isResizingPane ? "dragging" : ""}`}
               onPointerDown={handleSplitterPointerDown}
-              onDoubleClick={() => updateUiSettings({ rightPaneWidth: 460 })}
-              title="Kéo để thay đổi độ rộng bảng phải (nhấp đúp để đặt lại)"
+              onDoubleClick={() => updateUiSettings({ rightPaneWidth: 440 })}
+              title="Kéo để điều chỉnh tỷ lệ Avatar và bảng bên phải"
             />
 
             <aside className="right-pane">
-              {rightTab === "chat" && (
+              {activeSection === "chat" && (
                 <ChatPanel
                   messages={messages}
                   sessions={sessions}
@@ -1171,6 +1249,8 @@ export function App() {
                   historyLoading={historyLoading}
                   hasMoreHistory={hasMoreHistory}
                   historyTotalCount={historyTotalCount}
+                  draft={chatDraft}
+                  onChangeDraft={setChatDraft}
                   onSelectSession={(sid) => void handleSelectSession(sid)}
                   onCreateSession={() => void handleCreateSession()}
                   onRenameSession={handleRenameSession}
@@ -1179,9 +1259,6 @@ export function App() {
                   onSendMessage={(text) => void handleSendMessage(text)}
                   onStopStreaming={handleStopSpeakingOrStreaming}
                   isStreaming={isStreaming}
-                  providers={config?.providers ?? []}
-                  selectedProvider={selectedProvider}
-                  onSelectProvider={setSelectedProvider}
                   errorBanner={chatError}
                   voiceConnState={voiceConnState}
                   micActive={micActive}
@@ -1192,14 +1269,33 @@ export function App() {
                   showChatMetaToolbar={uiSettings.showChatMetaToolbar}
                   showVoiceControlsBar={uiSettings.showVoiceControlsBar}
                   onToggleMic={() => void handleToggleMic()}
-                  onToggleVoiceConnection={() => void handleToggleVoiceConnection()}
+                  onToggleVoiceConnection={() =>
+                    void handleToggleVoiceConnection()
+                  }
                   onToggleTts={() => setTtsEnabled((prev) => !prev)}
                   onToggleBargeIn={() => setBargeInEnabled((prev) => !prev)}
                 />
               )}
 
-              {rightTab === "expressions" && (
-                <ExpressionInspector
+              {activeSection === "character" && (
+                <CharacterPanel
+                  models={availableModels}
+                  selectedModel={selectedModel}
+                  onSelectModel={(url, label) => void handleLoadModel(url, label)}
+                  onUploadCustomVrm={handleUploadCustomVrm}
+                  onSelectCameraPreset={(preset: CameraPreset) =>
+                    sceneManagerRef.current?.setCameraPreset(preset)
+                  }
+                  onReturnIdle={() => {
+                    sceneManagerRef.current?.expressions.resetToNeutral();
+                    void sceneManagerRef.current?.animations.returnToIdle(0.35);
+                  }}
+                  animations={config?.animations ?? []}
+                  defaultIdle={config?.default_idle || "NEU/Idle.fbx"}
+                  activeAnimation={activeAnimation}
+                  onPlayAnimation={(anim, loop) =>
+                    void sceneManagerRef.current?.animations.play(anim, loop)
+                  }
                   snapshot={expressionSnapshot}
                   onChangeMode={(mode: ExpressionControlMode) =>
                     sceneManagerRef.current?.expressions.setMode(mode)
@@ -1208,14 +1304,19 @@ export function App() {
                     sceneManagerRef.current?.expressions.applyManualPreset(preset)
                   }
                   onChangeWeight={(name, weight) =>
-                    sceneManagerRef.current?.expressions.setManualExpression(name, weight)
+                    sceneManagerRef.current?.expressions.setManualExpression(
+                      name,
+                      weight
+                    )
                   }
                   onResetManual={() =>
                     sceneManagerRef.current?.expressions.resetManualWeights()
                   }
                   onToggleAutoBlink={(enabled) => {
                     sceneManagerRef.current?.blink.setEnabled(enabled);
-                    sceneManagerRef.current?.expressions.setAutoBlinkEnabled(enabled);
+                    sceneManagerRef.current?.expressions.setAutoBlinkEnabled(
+                      enabled
+                    );
                   }}
                   onToggleLookAt={(enabled) =>
                     sceneManagerRef.current?.setLookAtEnabled(enabled)
@@ -1223,31 +1324,68 @@ export function App() {
                 />
               )}
 
-              {rightTab === "knowledge" && <KnowledgePanel />}
+              {activeSection === "knowledge" && <KnowledgePanel />}
 
-              {rightTab === "system" && (
-                <SystemDrawer
-                  config={config}
+              {activeSection === "tools" && (
+                <ToolsPanel
                   toolsOverview={toolsOverview}
-                  voiceStatus={voiceStatus}
-                  backendUrl={backendUrl}
-                  onChangeBackendUrl={handleChangeBackendUrl}
-                  onRefreshSystem={() => void refreshSystem()}
-                  onPlayAnimation={(anim, loop) =>
-                    void sceneManagerRef.current?.animations.play(anim, loop)
-                  }
-                  activeAnimation={activeAnimation}
-                  affectionOverride={affectionOverride}
-                  onChangeAffectionOverride={setAffectionOverride}
-                  uiSettings={uiSettings}
-                  onUpdateUiSettings={updateUiSettings}
-                  onResetUiSettings={resetUiSettings}
+                  onRefresh={() => void refreshSystem()}
                 />
               )}
             </aside>
           </>
         )}
       </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        config={config}
+        toolsOverview={toolsOverview}
+        voiceStatus={voiceStatus}
+        backendOnline={backendOnline}
+        backendUrl={backendUrl}
+        onChangeBackendUrl={handleChangeBackendUrl}
+        onRefreshSystem={() => void refreshSystem()}
+        selectedProvider={selectedProvider}
+        onSelectProvider={setSelectedProvider}
+        models={availableModels}
+        selectedModel={selectedModel}
+        onSelectModel={(url, label) => void handleLoadModel(url, label)}
+        onUploadCustomVrm={handleUploadCustomVrm}
+        expressionSnapshot={expressionSnapshot}
+        onChangeExpressionMode={(mode) =>
+          sceneManagerRef.current?.expressions.setMode(mode)
+        }
+        onToggleAutoBlink={(enabled) => {
+          sceneManagerRef.current?.blink.setEnabled(enabled);
+          sceneManagerRef.current?.expressions.setAutoBlinkEnabled(enabled);
+        }}
+        onToggleLookAt={(enabled) =>
+          sceneManagerRef.current?.setLookAtEnabled(enabled)
+        }
+        activeSessionId={threadId}
+        emotionState={emotionState}
+        activeAnimation={activeAnimation}
+        affectionOverride={affectionOverride}
+        onChangeAffectionOverride={setAffectionOverride}
+        voiceConnState={voiceConnState}
+        micActive={micActive}
+        ttsEnabled={ttsEnabled}
+        bargeInEnabled={bargeInEnabled}
+        vadStatus={vadStatus}
+        mouthLevel={mouthLevel}
+        onToggleMic={() => void handleToggleMic()}
+        onToggleVoiceConnection={() => void handleToggleVoiceConnection()}
+        onToggleTts={() => setTtsEnabled((prev) => !prev)}
+        onToggleBargeIn={() => setBargeInEnabled((prev) => !prev)}
+        uiSettings={uiSettings}
+        onUpdateUiSettings={updateUiSettings}
+        onResetUiSettings={resetUiSettings}
+        diagnosticsOpen={diagnosticsOpen}
+        onToggleDiagnostics={() => setDiagnosticsOpen((prev) => !prev)}
+        onNavigateSection={handleSelectSection}
+      />
     </div>
   );
 }
