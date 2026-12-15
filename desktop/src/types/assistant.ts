@@ -202,6 +202,19 @@ export interface VoiceStatusResponse {
 
 export type HudDisplayMode = "full" | "minimal" | "hidden";
 
+export type AppSection = "chat" | "character" | "knowledge" | "tools";
+
+export type SettingsGroup =
+  | "general"
+  | "ai"
+  | "voice"
+  | "memory"
+  | "avatar"
+  | "integrations"
+  | "developer";
+
+export type CompactViewPane = "split" | "avatar" | "panel";
+
 export interface UIDisplaySettings {
   hudMode: HudDisplayMode;
   showStageToolbar: boolean;
@@ -209,4 +222,6 @@ export interface UIDisplaySettings {
   showVoiceControlsBar: boolean;
   focusMode: boolean;
   rightPaneWidth: number;
+  language?: "vi" | "en";
+  compactPane?: CompactViewPane;
 }
