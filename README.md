@@ -1,6 +1,17 @@
 # [Personal-AI-Companion](https://github.com/Thon-g/Personal-AI-Companion)
 
+**English** | [Tiếng Việt](README.vi.md)
+
 A modular, stateful **3D AI Companion** platform featuring a FastAPI + LangGraph backend, non-autoregressive System-1 affect judgment (**Laya**), **pgvector** long-term memory & RAG, **Model Context Protocol (MCP)** tooling, real-time **WebRTC** full-duplex voice, and a responsive **React + Three.js VRM** desktop interface ready for **Tauri v2**.
+
+---
+
+## Demo
+
+[![Personal-AI-Companion Demo Preview](assets/demo-preview.gif)](assets/demo.mp4)
+
+> Click the preview above or open [`assets/demo.mp4`](assets/demo.mp4) (`720p`, `~8.1 MB`, with audio) to watch the full 61-second walkthrough.  
+> *Tip: When editing on GitHub web, you can also drag and drop [`assets/demo.mp4`](assets/demo.mp4) into the Markdown editor to embed an inline GitHub player.*
 
 ---
 
@@ -29,6 +40,9 @@ The codebase follows **Clean Architecture** on the backend and a feature-modular
 
 ```
 Personal-AI-Companion/
+├── assets/
+│   ├── demo.mp4                 <- 720p compressed walkthrough video with audio (~8.1 MB)
+│   └── demo-preview.gif         <- Lightweight animated preview for Markdown (~2.8 MB)
 ├── backend/
 │   ├── src/
 │   │   ├── presentation/        <- FastAPI REST/SSE/WebRTC routers & Pydantic schemas
