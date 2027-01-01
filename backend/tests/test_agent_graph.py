@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -224,9 +225,9 @@ class TestAgentGraph(unittest.IsolatedAsyncioTestCase):
     async def test_chat_node_falls_back_to_persona_example_when_missing(self):
         from src.agent.nodes.chat_node import ChatNode
 
-        missing_persona = Path("nonexistent_persona_for_ci_test.txt")
-        with patch("src.agent.nodes.chat_node.DEFAULT_PERSONA_PATH", missing_persona):
-            node = ChatNode(llm_service=FakeLLMService(FakeChatModel()))
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("src.agent.nodes.chat_node.DEFAULT_PROMPTS_DIR", Path(tmp_dir)):
+                node = ChatNode(llm_service=FakeLLMService(FakeChatModel()))
         prepared = node._prepare_messages(
             {
                 "messages": [],
@@ -248,6 +249,82 @@ class TestAgentGraph(unittest.IsolatedAsyncioTestCase):
         self.assertIn("warm (52/100", prompt_text)
         self.assertIn("assistant_mood): happy", prompt_text)
         self.assertIn("Thái độ tới Sora: warm", prompt_text)
+
+    async def test_chat_node_loads_modular_prompts_in_order_and_preserves_braces(self):
+        from src.agent.nodes.chat_node import ChatNode
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            prompts_dir = Path(tmp_dir)
+            (prompts_dir / "persona.txt").write_text("SEC_1_PERSONA", encoding="utf-8")
+            (prompts_dir / "tts_style.txt").write_text(
+                'SEC_2_TTS literal {} {"k": "v"} {unknown}', encoding="utf-8"
+            )
+            # english_coach.txt intentionally omitted to verify missing files are skipped
+            (prompts_dir / "context_tools.txt").write_text("SEC_4_TOOLS", encoding="utf-8")
+            (prompts_dir / "emotion_rules.txt").write_text("SEC_5_EMOTION", encoding="utf-8")
+            (prompts_dir / "runtime_state.txt").write_text(
+                "SEC_6_STATE {relationship_tier} {affection_delta:+d} {recalled_context}",
+                encoding="utf-8",
+            )
+            (prompts_dir / "persona.example.txt").write_text(
+                "SHOULD_NOT_LOAD_EXAMPLE", encoding="utf-8"
+            )
+
+            with patch("src.agent.nodes.chat_node.DEFAULT_PROMPTS_DIR", prompts_dir):
+                node = ChatNode(llm_service=FakeLLMService(FakeChatModel()))
+
+        prepared = node._prepare_messages(
+            {
+                "messages": [],
+                "relationship_tier": "close",
+                "affection_delta": 3,
+                "recalled_context": "dict {'x': 1}",
+            }
+        )
+        prompt_text = str(prepared[0].content)
+        expected_markers = [
+            "SEC_1_PERSONA",
+            'SEC_2_TTS literal {} {"k": "v"} {unknown}',
+            "SEC_4_TOOLS",
+            "SEC_5_EMOTION",
+            "SEC_6_STATE close +3 dict {'x': 1}",
+        ]
+        positions = [prompt_text.index(marker) for marker in expected_markers]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("SHOULD_NOT_LOAD_EXAMPLE", prompt_text)
+
+    async def test_chat_node_uses_explicit_prompt_path_only(self):
+        from src.agent.nodes.chat_node import ChatNode
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            prompts_dir = base / "prompts"
+            prompts_dir.mkdir()
+            (prompts_dir / "persona.txt").write_text("MODULAR_PERSONA", encoding="utf-8")
+            (prompts_dir / "tts_style.txt").write_text("MODULAR_TTS", encoding="utf-8")
+            custom_path = base / "custom_prompt.txt"
+            custom_path.write_text(
+                "CUSTOM_ONLY {assistant_mood} {affection_delta:+d}",
+                encoding="utf-8",
+            )
+
+            with patch("src.agent.nodes.chat_node.DEFAULT_PROMPTS_DIR", prompts_dir):
+                node = ChatNode(
+                    llm_service=FakeLLMService(FakeChatModel()),
+                    prompt_path=custom_path,
+                )
+
+        prepared = node._prepare_messages(
+            {
+                "messages": [],
+                "assistant_mood": "curious",
+                "affection_delta": -1,
+            }
+        )
+        prompt_text = str(prepared[0].content)
+        self.assertEqual(prompt_text, "CUSTOM_ONLY curious -1")
+        self.assertNotIn("MODULAR_PERSONA", prompt_text)
+        self.assertNotIn("MODULAR_TTS", prompt_text)
 
 
 if __name__ == "__main__":

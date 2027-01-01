@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+import re
 from typing import Any, Sequence
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 
@@ -16,10 +17,61 @@ from src.core.interfaces.mcp import BaseToolProvider, BaseToolRouter
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PERSONA_PATH = Path(__file__).resolve().parent.parent / "prompts" / "persona.txt"
-DEFAULT_EXAMPLE_PERSONA_PATH = (
-    Path(__file__).resolve().parent.parent / "prompts" / "persona.example.txt"
+DEFAULT_PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+DEFAULT_PERSONA_PATH = DEFAULT_PROMPTS_DIR / "persona.txt"
+DEFAULT_EXAMPLE_PERSONA_PATH = DEFAULT_PROMPTS_DIR / "persona.example.txt"
+DEFAULT_PROMPT_FILES: tuple[str, ...] = (
+    "persona.txt",
+    "tts_style.txt",
+    "english_coach.txt",
+    "context_tools.txt",
+    "emotion_rules.txt",
+    "runtime_state.txt",
 )
+
+_PROMPT_PLACEHOLDER_RE = re.compile(
+    r"\{(?P<name>[a-zA-Z_][a-zA-Z0-9_]*)(?P<spec>:[^{}]*)?\}"
+)
+
+
+def _load_prompt_template(
+    prompt_path: Path | None = None,
+    prompts_dir: Path | None = None,
+    prompt_files: Sequence[str] = DEFAULT_PROMPT_FILES,
+) -> str:
+    """Load an explicit prompt file, merged modular prompt files, or persona.example.txt."""
+    if prompt_path is not None:
+        return prompt_path.read_text(encoding="utf-8")
+
+    target_dir = prompts_dir or DEFAULT_PROMPTS_DIR
+    sections: list[str] = []
+    for filename in prompt_files:
+        candidate = target_dir / filename
+        if candidate.is_file():
+            content = candidate.read_text(encoding="utf-8").strip()
+            if content:
+                sections.append(content)
+
+    if sections:
+        return "\n\n".join(sections)
+
+    fallback_path = target_dir / DEFAULT_EXAMPLE_PERSONA_PATH.name
+    if not fallback_path.is_file():
+        fallback_path = DEFAULT_EXAMPLE_PERSONA_PATH
+    return fallback_path.read_text(encoding="utf-8")
+
+
+def _render_prompt_template(template: str, values: dict[str, Any]) -> str:
+    """Substitute known {placeholder} tokens while preserving literal braces."""
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group("name")
+        if name not in values:
+            return match.group(0)
+        spec = match.group("spec") or ""
+        return format(values[name], spec[1:] if spec else "")
+
+    return _PROMPT_PLACEHOLDER_RE.sub(_replace, template)
 
 
 def _chunk_to_ai_message(merged: Any) -> AIMessage:
@@ -52,13 +104,7 @@ class ChatNode:
         max_tool_iterations: int = 5,
     ):
         self._llm_service = llm_service
-        if prompt_path is not None:
-            resolved_path = prompt_path
-        elif DEFAULT_PERSONA_PATH.is_file():
-            resolved_path = DEFAULT_PERSONA_PATH
-        else:
-            resolved_path = DEFAULT_EXAMPLE_PERSONA_PATH
-        self._persona_template = resolved_path.read_text(encoding="utf-8")
+        self._persona_template = _load_prompt_template(prompt_path=prompt_path)
         self._tool_provider = tool_provider
         self._tool_router = tool_router
         self._explicit_tools = list(tools) if tools is not None else None
@@ -121,21 +167,24 @@ class ChatNode:
     def _build_system_prompt(self, state: AgentState, extra_system_notes: list[str]) -> str:
         recalled = state.get("recalled_context", "").strip() or "Chua co ky uc lien quan."
         user_emotion = state.get("user_emotion") or state.get("emotion", "neutral")
-        base_prompt = self._persona_template.format(
-            relationship_tier=state.get("relationship_tier", "neutral"),
-            affection_points=state.get("affection_points", 50),
-            affection_delta=state.get("affection_delta", 0),
-            positive_streak=state.get("positive_streak", 0),
-            negative_streak=state.get("negative_streak", 0),
-            assistant_mood=state.get("assistant_mood", "neutral"),
-            user_emotion=user_emotion,
-            emotion=user_emotion,
-            user_attitude=state.get("user_attitude", "neutral"),
-            attitude_target=state.get("attitude_target", "unclear"),
-            facial_expression=state.get("facial_expression", "neutral"),
-            emotion_intensity=state.get("emotion_intensity", 0.5),
-            response_style=state.get("response_style", "neutral_polite"),
-            recalled_context=recalled,
+        base_prompt = _render_prompt_template(
+            self._persona_template,
+            {
+                "relationship_tier": state.get("relationship_tier", "neutral"),
+                "affection_points": state.get("affection_points", 50),
+                "affection_delta": state.get("affection_delta", 0),
+                "positive_streak": state.get("positive_streak", 0),
+                "negative_streak": state.get("negative_streak", 0),
+                "assistant_mood": state.get("assistant_mood", "neutral"),
+                "user_emotion": user_emotion,
+                "emotion": user_emotion,
+                "user_attitude": state.get("user_attitude", "neutral"),
+                "attitude_target": state.get("attitude_target", "unclear"),
+                "facial_expression": state.get("facial_expression", "neutral"),
+                "emotion_intensity": state.get("emotion_intensity", 0.5),
+                "response_style": state.get("response_style", "neutral_polite"),
+                "recalled_context": recalled,
+            },
         )
         if not extra_system_notes:
             return base_prompt
